@@ -19,6 +19,14 @@ Prices are from the AWS public price files on 26 December 2026, for 730 hours. T
 
 The NAT gateway is the largest item. It costs the same when nobody uses dev. Not in the table: the Bitbucket plan and its build minutes, stored images at about USD 0.10 per GB, and backups larger than the database.
 
+## Real Google data on one Mac
+
+`pnpm local:up`, then `pnpm dev:google`. This runs the normal app in its own database, `sak_google`. A local link stands where the fixtures stand and forwards four read-only Google requests with the service account keys in `~/.config/gsc/sa.json` and `~/.config/ga4/sa.json`. The app sees only properties those accounts can read. The keys and Google's tokens stay in the link's process, and AI providers are off. To delete the imported data, drop the database `sak_google`.
+
+`pnpm google:check ORIGIN SEARCH_CONSOLE_PROPERTY GA4_PROPERTY` imports into a database that it deletes afterwards, asks Google the same questions directly, and fails when a Search Console number differs.
+
+This does not test Google's own consent screen or a customer's refresh token. Those need the OAuth client.
+
 ## First dev deployment
 
 Preconditions: Suraj's approval, the Bitbucket **Premium** plan (only it can limit an environment to a branch and to admins; ARM builds need Standard or Premium), a Google OAuth client, and a certificate in ap-south-1. Every command below runs in `infra/cdk`. `-c ...` stands for every value listed in `app.ts`.

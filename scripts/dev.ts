@@ -1,10 +1,20 @@
 // Starts the fixtures, the worker and the web app, and stops all of them together.
+// With --google, real read-only Google data replaces the fixtures, in a separate database. See docs/operations.md.
 import { type ChildProcess, spawn } from "node:child_process";
 import { join } from "node:path";
 import { startFixtures } from "../tests/fixtures/server";
-import { localDir, processEnv, root } from "./config";
+import { bootstrap, databaseUrl, localDir, processEnv, root } from "./config";
+import { startGoogle } from "./google-readonly";
+import { migrate } from "./migrate";
 
-const fixtures = await startFixtures(3199);
+const real = process.argv.includes("--google");
+const database = real ? "sak_google" : "sak_dev";
+if (real) {
+  await bootstrap(database);
+  await migrate("auth", databaseUrl("auth_owner", database));
+  await migrate("app", databaseUrl("app_owner", database));
+}
+const fixtures = await (real ? startGoogle : startFixtures)(3199);
 const children: ChildProcess[] = [];
 const run = (command: string, args: string[], cwd: string, env: Record<string, string>) => {
   // Each process receives only its own settings, plus the basics a program needs to start.
@@ -26,6 +36,10 @@ function stop(code: number) {
 }
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
-run("cargo", ["run", "--quiet", "--locked", "-p", "processor"], root, processEnv("worker", "sak_dev"));
-run("pnpm", ["run", "dev"], join(root, "apps/web"), { ...processEnv("web", "sak_dev"), NEXT_TELEMETRY_DISABLED: "1" });
+const mode = { FIXTURE_IS_REAL_GOOGLE: String(real) };
+run("cargo", ["run", "--quiet", "--locked", "-p", "processor"], root, {
+  ...processEnv("worker", database),
+  ...mode,
+});
+run("pnpm", ["run", "dev"], join(root, "apps/web"), { ...processEnv("web", database), ...mode, NEXT_TELEMETRY_DISABLED: "1" });
 console.log(`Web app: http://localhost:3000   Local mail: ${join(localDir, "mail")} (read it with pnpm mail)`);

@@ -10,7 +10,7 @@ export default {
   // The rules for agents are in the AGENTS.md at the root. Without this, next dev writes a second one here.
   agentRules: false,
   serverExternalPackages: ["pg"],
-  experimental: { serverActions: { bodySizeLimit: "7mb" } },
+  experimental: { serverActions: { bodySizeLimit: "7mb" }, agentUpgrade: false },
   headers: async () => [
     {
       source: "/(.*)",

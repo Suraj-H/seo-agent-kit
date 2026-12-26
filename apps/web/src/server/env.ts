@@ -26,6 +26,8 @@ const schema = z
           .filter(Boolean),
       ),
     FIXTURE_URL: z.string().optional(),
+    /** Set by `pnpm dev:google`, where a local link to real Google data stands in the fixtures' place. */
+    FIXTURE_IS_REAL_GOOGLE: z.string().optional(),
     GOOGLE_CLIENT_ID: z.string().optional(),
     GOOGLE_CLIENT_SECRET: z.string().optional(),
     BILLING_WEBHOOK_SECRET: z.string().min(32).optional(),
@@ -40,6 +42,7 @@ const schema = z
       need(env.APP_ENV !== "production", "Fixture mode is not allowed in production");
       need(env.FIXTURE_URL?.startsWith("http://127.0.0.1:"), "FIXTURE_URL must point to 127.0.0.1");
     }
+    if (env.APP_ENV !== "local") need(env.FIXTURE_IS_REAL_GOOGLE !== "true", "The local Google link is for local use only");
     if (env.APP_ENV !== "local") need(env.TRUSTED_PROXIES.length, "TRUSTED_PROXIES must list the load balancer subnets");
     if (env.APP_ENV !== "local")
       need(!env.MAIL_SINK_DIR && env.BETTER_AUTH_URL.startsWith("https://"), "The mail sink and plain HTTP are for local use only");

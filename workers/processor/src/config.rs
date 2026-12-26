@@ -7,6 +7,8 @@ pub struct Config {
     pub google_client_id: String,
     pub google_client_secret: String,
     pub live: bool,
+    /// How imported Google rows are marked. Real rows must never look synthetic, or the other way round.
+    pub data_label: &'static str,
     pub paid_calls: bool,
     pub approved_modes: Vec<String>,
     pub daily_cap_micros: i64,
@@ -79,6 +81,8 @@ impl Config {
             google_client_id: if live { need("GOOGLE_CLIENT_ID")? } else { "fixture-client".into() },
             google_client_secret: if live { need("GOOGLE_CLIENT_SECRET")? } else { "fixture-secret".into() },
             live,
+            // The local Google link (scripts/google-readonly.ts) stands in the fixtures' place but gives real rows.
+            data_label: if live || env::var("FIXTURE_IS_REAL_GOOGLE").is_ok_and(|v| v == "true") { "AUTHORISED" } else { "SYNTHETIC" },
             paid_calls,
             approved_modes: env::var("APPROVED_PROVIDER_MODES").unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect(),
             #[allow(clippy::cast_possible_truncation)]

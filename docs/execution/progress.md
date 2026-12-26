@@ -4,9 +4,19 @@ Last updated 26 December 2026. Mode: BUILD LOCAL, chosen by Suraj. Branch `build
 
 ## Now
 
-Every ticket that needs no outside permission is built and tested on one Mac with synthetic data, except the parts listed in decision 0001 as not built. No live integration is verified.
+Every ticket that needs no outside permission is built and tested on one Mac with synthetic data, except the parts listed in decision 0001 as not built. Search Console and GA4 were also read live for www.indiarunning.com, see below. Google's consent screen, AI providers, mail and AWS are not verified.
 
-**Next action:** Suraj reviews the app locally and chooses the Google property. Then connect it in a live local setup and compare one sync with Google's own screens. See `blockers.md`.
+**Next action:** Suraj looks at the weekly review with real data (`pnpm local:up`, `pnpm dev:google`) and decides how finished events should be handled. See `blockers.md`.
+
+## First live Google import, 26 December 2026
+
+Suraj chose indiarunning.com and our own read-only access. Properties, checked by host name: Search Console `sc-domain:indiarunning.com`, GA4 `indiarunning - 2022 (revamp)` (`properties/324097440`), site `https://www.indiarunning.com`. The other three Indiarunning GA4 properties measure QA hosts, one sub-site, or nothing in the last 28 days.
+
+`pnpm google:check` passed. All eight property totals (clicks and impressions, overall and Google AI, both windows) and the six top pages equal Google's direct answers. Search Console synced in 12 s and GA4 in 4 s. The weekly review took 17 ms.
+
+- GA4 rows without a landing page, about 3 percent of sessions, are left out. The import note now gives the number of sessions. The rows add up to more than Google's own total, because one session can appear under two landing pages.
+- Most of the largest losses are pages of events that look finished. The product cannot tell them from a real problem.
+- The numbers themselves are not in this repository.
 
 ## Tickets
 
@@ -21,7 +31,7 @@ Every ticket that needs no outside permission is built and tested on one Mac wit
 | 02a, 02b Tenants                         | Tested                            | `isolation.test.ts`                                                                                                     | Cancelling an invitation has no test                        |
 | 03a, 03b, 03c Imports, reviews, outcomes | Tested                            | `product.test.ts`, `tests/e2e`                                                                                          | Real exports                                                |
 | 04a Worker                               | Tested                            | `jobs.test.ts`, `deployment.test.ts`                                                                                    | A job longer than its 60 second lease has no test           |
-| 04b, 04c Google                          | Fixture                           | `product.test.ts`                                                                                                       | Live consent, quota and totals                              |
+| 04b, 04c Google                          | Fixture, live reads verified      | `product.test.ts`, `pnpm google:check`                                                                                  | Google's consent screen and quota refusals                  |
 | 05a Page content                         | Tested                            | `product.test.ts`, Rust tests                                                                                           |                                                             |
 | 05b Page crawler                         | Deferred                          | The brief needs shown demand first. Its policy and tests are not written either                                         | Suraj to accept, see decision 0001                          |
 | 06a, 06b, 06c AI visibility              | Fixture                           | `product.test.ts`, Rust tests                                                                                           | Every live provider mode. Brand rules against human labels. |

@@ -316,7 +316,7 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
         filters: format!("session source google, medium organic, host {host}; metrics sessions and keyEvents"),
         ..Batch::default()
     };
-    let mut unset = 0;
+    let (mut unset, mut unset_sessions) = (0, 0);
     for (period, (start, end)) in windows.each() {
         let mut offset = 0;
         loop {
@@ -343,6 +343,7 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
                 let page = format!("{origin}{path}");
                 if !path.starts_with('/') || check_page(&page, &site.origin()).is_err() {
                     unset += 1;
+                    unset_sessions += whole(&row["metricValues"][0]["value"])?;
                     continue;
                 }
                 let events = row.pointer("/metricValues/1/value").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok());
@@ -358,7 +359,7 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
         }
     }
     if unset > 0 {
-        batch.notes.push(format!("{unset} Analytics rows had no usable landing page and are left out."));
+        batch.notes.push(format!("{unset} Analytics rows ({unset_sessions} sessions) had no usable landing page and are left out."));
     }
     batch.windows = Some(windows);
     Ok(batch)
@@ -400,7 +401,7 @@ async fn store(config: &Config, pool: &PgPool, job: &Job, connection: &Connectio
     .bind(job.organization_id)
     .bind(job.project_id)
     .bind(connection.site_id)
-    .bind(if config.live { "AUTHORISED" } else { "SYNTHETIC" })
+    .bind(config.data_label)
     .bind(batch.source)
     .bind(property)
     .bind(batch.grain)

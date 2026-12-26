@@ -12,6 +12,8 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "db:reset-dev": "tsx scripts/reset-dev.ts",
     "dev": "tsx scripts/dev.ts",
+    "dev:google": "tsx scripts/dev.ts --google",
+    "google:check": "tsx --conditions=react-server scripts/google-check.ts",
     "mail": "tsx scripts/mail.ts",
     "check:format": "biome check . && cargo fmt --check",
     "check:types": "tsc -p . && pnpm --filter @sak/web typecheck",

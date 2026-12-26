@@ -14,7 +14,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </a>
         {env().INTEGRATION_MODE === "fixture" && (
           <p className="banner" style={{ maxWidth: "none" }}>
-            Test mode. Google and AI provider data on this server is synthetic.
+            {env().FIXTURE_IS_REAL_GOOGLE === "true"
+              ? "Local mode. Google data is real and read-only. AI providers are off."
+              : "Test mode. Google and AI provider data on this server is synthetic."}
           </p>
         )}
         {children}
