@@ -59,7 +59,7 @@ Suraj chose indiarunning.com and our own read-only access. Properties, checked b
 | `pnpm restore:rehearse` | Passed on a small synthetic database, now with a deleted organisation and account              |
 | `pnpm measure`          | 50,000 rows imported in 1.7 s with the debug worker. Weekly review query p50 70 ms, p95 85 ms. |
 
-The last run from a fresh clone was at commit `9dd7df2`, before these fixes. It passed.
+The last run from a fresh clone was at commit `6c066f7`, before these fixes. It passed.
 
 Chrome on this Mac closes itself about 30 seconds after it starts, because of its own updater. Each browser test therefore starts its own Chrome.
 
@@ -67,9 +67,9 @@ On Suraj's Mac a hook stops servers that Claude started when its turn ends. If t
 
 ## Independent reviews
 
-**Security review, 26 December.** 15 problems: 1 high, 10 medium, 4 low, and no access between tenants. All fixed in `9dd7df2` and migration `0009`.
+**Security review, 26 December.** 15 problems: 1 high, 10 medium, 4 low, and no access between tenants. All fixed in `6c066f7` and migration `0009`.
 
-**Phase review, 26 December.** Six read-only reviewers, one or two phases each, compared `9dd7df2` with the tickets. They reported 57 points. Each was checked against the code. 55 are fixed with migration `0010` and the commit that adds this text. Two are left as they are and recorded: Google history before the last 56 days, and the project export that is held in memory.
+**Phase review, 26 December.** Six read-only reviewers, one or two phases each, compared `6c066f7` with the tickets. They reported 57 points. Each was checked against the code. 55 are fixed with migration `0010` and the commit that adds this text. Two are left as they are and recorded: Google history before the last 56 days, and the project export that is held in memory.
 
 | Phases | Most important problem found                                                                                                  | Now                                                                            |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
