@@ -7,6 +7,8 @@ export default {
   turbopack: { root: join(import.meta.dirname, "../..") },
   poweredByHeader: false,
   reactStrictMode: true,
+  // The rules for agents are in the AGENTS.md at the root. Without this, next dev writes a second one here.
+  agentRules: false,
   serverExternalPackages: ["pg"],
   experimental: { serverActions: { bodySizeLimit: "7mb" } },
   headers: async () => [
