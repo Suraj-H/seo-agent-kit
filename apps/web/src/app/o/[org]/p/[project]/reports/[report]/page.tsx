@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { getReport } from "@/server/ops/reports";
 import { found, projectPage } from "@/server/page";
-import { number, pathOf, range, Tag, When, words } from "@/ui/bits";
+import { day, number, pathOf, range, Tag, When, words } from "@/ui/bits";
 import { Form } from "@/ui/form";
 import { removeReport } from "../../../../../../actions";
 export const metadata = { title: "Report" };
@@ -40,6 +40,7 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
       </p>
       <p>
         {number(summary.declines)} of {number(summary.pages)} pages lost clicks. {number(summary.excluded)} could not be compared.
+        {summary.finished ? ` ${number(summary.finished)} finished pages are not counted here.` : ""}
       </p>
       <section>
         <h2>Decisions</h2>
@@ -120,7 +121,10 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                   <td className="n">{side(p.previous)}</td>
                   <td className="n">{side(p.current)}</td>
                   <td className="n">{p.loss === null ? "Not calculated" : number(p.loss)}</td>
-                  <td>{p.status}</td>
+                  <td>
+                    {p.status}
+                    {p.finished && p.endsOn && `, ended ${day(p.endsOn)}`}
+                  </td>
                 </tr>
               ))}
             </tbody>

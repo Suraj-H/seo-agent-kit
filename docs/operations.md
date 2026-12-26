@@ -25,6 +25,8 @@ The NAT gateway is the largest item. It costs the same when nobody uses dev. Not
 
 `pnpm google:check ORIGIN SEARCH_CONSOLE_PROPERTY GA4_PROPERTY` imports into a database that it deletes afterwards, asks Google the same questions directly, and fails when a Search Console number differs.
 
+The end dates of indiarunning.com's races come from its public event data: `pnpm tsx scripts/indiarunning-dates.ts` writes `.local/indiarunning-dates.csv`, which you upload under Sources. Repeat it when new races appear, because a page without a date stays in the main list as unknown.
+
 This does not test Google's own consent screen or a customer's refresh token. Those need the OAuth client.
 
 ## First dev deployment

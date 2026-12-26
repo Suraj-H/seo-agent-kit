@@ -191,12 +191,37 @@ export function pageRow(r: Raw): PageRow {
   };
 }
 
-export type Summary = { pages: number; declines: number; excluded: number };
+/** A page with its end date, if the customer gave one. */
+export type ReviewPage = PageRow & { endsOn: string | null; finished: boolean };
+export const reviewPage = (r: Raw & { finished: boolean }): ReviewPage => ({
+  ...pageRow(r),
+  endsOn: r.ends_on as string | null,
+  finished: r.finished,
+});
+
+/** The first three count pages that are not finished. `dated` is how many of those have an end date. */
+export type Summary = {
+  pages: number;
+  declines: number;
+  excluded: number;
+  dated: number;
+  finished: number;
+  finishedDeclines: number;
+};
+export const summarize = (db: Db, importId: string) =>
+  one<Summary>(
+    db,
+    `select count(*) filter (where not finished) pages, count(*) filter (where not finished and status = 'Review decline') declines,
+       count(*) filter (where not finished and loss is null) excluded, count(ends_on) filter (where not finished) dated,
+       count(*) filter (where finished) finished, count(*) filter (where finished and status = 'Review decline') "finishedDeclines"
+     from app.review_pages($1)`,
+    [importId],
+  );
 const PAGE = 50;
 const LAST = "9223372036854775807";
 
 /** Largest loss first, then address. Pages that cannot be compared come last. */
-export const compare = (t: Tenant, project: string, importId?: string, cursor?: string) =>
+export const compare = (t: Tenant, project: string, importId?: string, cursor?: string, finished = false) =>
   tenant(t, async (db) => {
     const source = await findImport(db, project, importId);
     if (!source) return null;
@@ -208,21 +233,17 @@ export const compare = (t: Tenant, project: string, importId?: string, cursor?: 
         throw new AppError("invalid", "This page link is not valid.");
       }
     }
-    const rows = await many<Raw & { k: string }>(
+    const rows = await many<Raw & { k: string; finished: boolean }>(
       db,
-      `select * from (select c.*, coalesce(-loss, ${LAST})::text k from app.compare_pages($1) c) x
+      `select * from (select c.*, coalesce(-loss, ${LAST})::text k from app.review_pages($1) c where finished = $4) x
      where (k::bigint, page) > ($2::bigint, $3) order by k::bigint, page limit ${PAGE + 1}`,
-      [source.id, ...after],
+      [source.id, ...after, finished],
     );
     const last = rows[PAGE - 1];
     return {
       source,
-      summary: await one<Summary>(
-        db,
-        `select count(*) pages, count(*) filter (where status = 'Review decline') declines, count(*) filter (where loss is null) excluded from app.compare_pages($1)`,
-        [source.id],
-      ),
-      rows: rows.slice(0, PAGE).map(pageRow),
+      summary: await summarize(db, source.id),
+      rows: rows.slice(0, PAGE).map(reviewPage),
       next: rows.length > PAGE && last ? Buffer.from(JSON.stringify([last.k, last.page])).toString("base64url") : null,
     };
   });
@@ -263,8 +284,13 @@ export async function pageEvidence(db: Db, project: string, source: ImportRow, p
     const found = facts.find((f) => f.period === wanted);
     return found ? { sessions: found.sessions, key_events: found.key_events } : null;
   };
+  const dated = await many<{ ends_on: string }>(
+    db,
+    "select ends_on from app.page_dates where site_id = (select site_id from app.imports where id = $1) and page_key = md5($2) and page = $2",
+    [source.id, page],
+  );
   const sessions: Sessions | null = ga4 ? { source: ga4, previous: inPeriod("previous"), current: inPeriod("current") } : null;
-  return { row: pageRow(row), queries, sessions };
+  return { row: pageRow(row), queries, sessions, endsOn: dated[0]?.ends_on ?? null };
 }
 
 export type Day = { day: string; scope: "overall" | "generativeAi"; clicks: number; impressions: number };

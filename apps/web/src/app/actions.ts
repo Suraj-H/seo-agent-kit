@@ -8,6 +8,7 @@ import { env } from "@/server/env";
 import { AppError } from "@/server/errors";
 import { sendMail } from "@/server/mail";
 import * as content from "@/server/ops/content";
+import * as dates from "@/server/ops/dates";
 import * as google from "@/server/ops/google";
 import * as imports from "@/server/ops/imports";
 import * as recommendations from "@/server/ops/recommendations";
@@ -86,6 +87,14 @@ export async function uploadImport(org: string, project: string, _: S, data: For
       throw new AppError("invalid", "Choose both files.");
     const result = await imports.uploadImport(on(user, org), project, await periods.text(), Buffer.from(await pages.arrayBuffer()));
     return result.job ? "Upload received. The rows are being checked." : "This exact file is already imported. Nothing changed.";
+  });
+}
+export async function uploadDates(org: string, project: string, _: S, data: FormData) {
+  return act(async (user) => {
+    const file = data.get("dates");
+    if (!(file instanceof File && file.size)) throw new AppError("invalid", "Choose a file.");
+    const count = await dates.uploadDates(on(user, org), project, Buffer.from(await file.arrayBuffer()));
+    return `End dates saved for ${count.toLocaleString("en-IN")} pages. They replace the earlier list.`;
   });
 }
 export async function withdrawImport(org: string, id: string, _: S, _data: FormData) {

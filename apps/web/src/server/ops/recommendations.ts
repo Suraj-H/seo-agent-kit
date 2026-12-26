@@ -29,7 +29,7 @@ export const refreshRecommendations = (t: Tenant, project: string, importId: str
     const rows = (
       await many<Parameters<typeof pageRow>[0]>(
         db,
-        `select * from app.compare_pages($1) where loss > 0 or loss is null order by loss is null, loss desc, page limit ${SUGGESTION_LIMIT}`,
+        `select * from app.review_pages($1) where not finished and (loss > 0 or loss is null) order by loss is null, loss desc, page limit ${SUGGESTION_LIMIT}`,
         [importId],
       )
     ).map(pageRow);

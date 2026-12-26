@@ -20,12 +20,13 @@ export default async function Page({
   searchParams,
 }: {
   params: Promise<{ org: string; project: string }>;
-  searchParams: Promise<{ import?: string; after?: string }>;
+  searchParams: Promise<{ import?: string; after?: string; show?: string }>;
 }) {
   const { t, project, base, canEdit, organization } = await projectPage(params);
   const q = await searchParams;
+  const finished = q.show === "finished";
   const [comparison, jobs, connections] = await Promise.all([
-    found(compare(t, project.id, q.import, q.after)),
+    found(compare(t, project.id, q.import, q.after, finished)),
     listJobs(t, project.id),
     listConnections(t, project.id),
   ]);
@@ -82,6 +83,8 @@ export default async function Page({
       rows.map((r) => r.page),
     ),
   ]);
+  const anyDates = summary.finished + summary.dated > 0;
+  const list = (show = "") => `${base}?import=${source.id}${show && `&show=${show}`}`;
   const reviewed = new Map(reviews.here.map((r) => [r.page, r]));
   const earlier = new Map(reviews.earlier.map((r) => [r.page, r]));
   const max = Math.max(1, ...rows.flatMap((r) => [r.previous?.clicks ?? 0, r.current?.clicks ?? 0]));
@@ -94,7 +97,8 @@ export default async function Page({
             {number(summary.declines)} {summary.declines === 1 ? "page" : "pages"} lost clicks
           </h1>
           <p className="lead">
-            {number(summary.pages)} pages in this source. {number(summary.excluded)} cannot be compared. A decline alone does not justify an
+            {number(summary.pages)} {summary.finished > 0 && "current "}pages in this source. {number(summary.excluded)} cannot be compared.
+            {summary.finished > 0 && ` ${number(summary.finished)} finished pages are listed apart.`} A decline alone does not justify an
             edit.
           </p>
         </div>
@@ -109,7 +113,25 @@ export default async function Page({
         </section>
       )}
       <section>
-        <h2>Pages by clicks lost</h2>
+        <h2>{finished ? "Finished pages by clicks lost" : "Pages by clicks lost"}</h2>
+        {(summary.finished > 0 || finished) && (
+          <>
+            <p className="row">
+              {finished ? (
+                <Link href={list()}>Show the {number(summary.pages)} current pages</Link>
+              ) : (
+                <Link href={list("finished")}>
+                  Show the {number(summary.finished)} finished pages, {number(summary.finishedDeclines)} of them lost clicks
+                </Link>
+              )}
+            </p>
+            <p className="facts">
+              {finished
+                ? `The end date of these pages is before ${day(source.current_end)}, so fewer clicks are expected.`
+                : `${number(summary.pages - summary.dated)} of these pages have no known end date. They stay here, because nothing shows that they are finished.`}
+            </p>
+          </>
+        )}
         <ul className="pages">
           {rows.map((r) => {
             const review = reviewed.get(r.page);
@@ -120,6 +142,13 @@ export default async function Page({
                   <Link className="url" href={`${base}/review?import=${source.id}&page=${encodeURIComponent(r.page)}`}>
                     {pathOf(r.page)}
                   </Link>
+                  {r.endsOn ? (
+                    <p className="facts">
+                      {r.finished ? "Ended" : "Ends"} {day(r.endsOn)}
+                    </p>
+                  ) : (
+                    anyDates && <p className="facts">End date unknown</p>
+                  )}
                   {review && (
                     <p className="facts">
                       {words(review.decision)}, version {review.version}
@@ -146,9 +175,9 @@ export default async function Page({
           })}
         </ul>
         <div className="row">
-          {q.after && <Link href={`${base}?import=${source.id}`}>Back to the first pages</Link>}
+          {q.after && <Link href={list(finished ? "finished" : "")}>Back to the first pages</Link>}
           {next && (
-            <Link className="button quiet" href={`${base}?import=${source.id}&after=${next}`}>
+            <Link className="button quiet" href={`${list(finished ? "finished" : "")}&after=${next}`}>
               Show more pages
             </Link>
           )}
@@ -160,7 +189,7 @@ export default async function Page({
             <h2>Suggested next steps</h2>
             <p className="facts">
               Fixed rules choose these from the recorded numbers. They are ideas to check, not conclusions. Only the {SUGGESTION_LIMIT}{" "}
-              pages with the largest losses are considered.
+              pages with the largest losses are considered{anyDates && ", without finished pages"}.
             </p>
           </div>
           {canEdit && source.state === "published" && (

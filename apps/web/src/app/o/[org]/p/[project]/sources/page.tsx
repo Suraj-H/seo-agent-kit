@@ -1,12 +1,22 @@
 import Link from "next/link";
+import { countDates } from "@/server/ops/dates";
 import { type Connection, listConnections } from "@/server/ops/google";
 import { listImports } from "@/server/ops/imports";
 import { listJobs } from "@/server/ops/workspace";
 import { projectPage } from "@/server/page";
-import { Field, range, Tag, When, words } from "@/ui/bits";
+import { Field, number, range, Tag, When, words } from "@/ui/bits";
 import { Form, Refresh } from "@/ui/form";
 import { sourceNames } from "@/ui/source";
-import { connectGoogle, controlJob, disconnect, selectProperty, syncNow, uploadImport, withdrawImport } from "../../../../../actions";
+import {
+  connectGoogle,
+  controlJob,
+  disconnect,
+  selectProperty,
+  syncNow,
+  uploadDates,
+  uploadImport,
+  withdrawImport,
+} from "../../../../../actions";
 export const metadata = { title: "Sources" };
 
 const jobNames: Record<string, string> = {
@@ -25,10 +35,11 @@ const products = [
 
 export default async function Page({ params }: { params: Promise<{ org: string; project: string }> }) {
   const { t, project, base, canEdit, isOwner, organization } = await projectPage(params);
-  const [connections, imports, jobs] = await Promise.all([
+  const [connections, imports, jobs, dated] = await Promise.all([
     listConnections(t, project.id),
     listImports(t, project.id),
     listJobs(t, project.id),
+    countDates(t, project.id),
   ]);
   const bind = [organization.id, project.id] as const;
   const owner = isOwner && !project.archived;
@@ -179,6 +190,27 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
           </Form>
         </section>
       )}
+      <section>
+        <h2>Page end dates</h2>
+        <p>
+          Some pages stop being useful on a day, such as an event, an offer or a job. With their end dates, the weekly review lists finished
+          pages apart from the pages you can still improve.{" "}
+          {dated ? `${number(dated)} pages have an end date.` : "No page has an end date yet."}
+        </p>
+        {canEdit && (
+          <>
+            <p className="facts">
+              The file is CSV with this header and full page addresses. It replaces the earlier list. Leave out pages without an end date.
+            </p>
+            <pre className="copy">{`page,ends_on\n${project.origin}/events/spring-run,2026-11-29`}</pre>
+            <Form action={uploadDates.bind(null, ...bind)} submit="Save end dates">
+              <Field label="End dates file (CSV, up to 5 MB)">
+                <input name="dates" type="file" accept=".csv,text/csv" required />
+              </Field>
+            </Form>
+          </>
+        )}
+      </section>
       <section>
         <h2>Imports</h2>
         {imports.length ? (

@@ -3,15 +3,16 @@ import { z } from "zod";
 import { fill, templates } from "@/shared/recommend";
 import { audit, many, one, type Tenant, tenant, tenantSnapshot } from "../db";
 import { AppError } from "../errors";
-import { findImport, type PageRow, pageRow, type Summary } from "./imports";
+import { findImport, type PageRow, type ReviewPage, reviewPage, type Summary, summarize } from "./imports";
 import { recommendationsFor } from "./recommendations";
 
 export type ReportBody = {
   format: "report-2";
   cutoff: string;
   source: Record<string, unknown>;
-  summary: Summary;
-  pages: PageRow[];
+  summary: Pick<Summary, "pages" | "declines" | "excluded"> & Partial<Summary>;
+  /** Reports saved before end dates existed have neither of the two extra fields. */
+  pages: (PageRow & Partial<ReviewPage>)[];
   pagesIncluded: string;
   recommendations: {
     page: string;
@@ -49,18 +50,14 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
     const source = await findImport(db, project, v.importId);
     if (!source || !["published", "superseded"].includes(source.state))
       throw new AppError("conflict", "This import is not ready for a report.");
-    const summary = await one<Summary>(
-      db,
-      "select count(*) pages, count(*) filter (where status = 'Review decline') declines, count(*) filter (where loss is null) excluded from app.compare_pages($1)",
-      [source.id],
-    );
+    const summary = await summarize(db, source.id);
     const pages = (
-      await many<Parameters<typeof pageRow>[0]>(
+      await many<Parameters<typeof reviewPage>[0]>(
         db,
-        `select * from app.compare_pages($1) order by loss is null, loss desc, page limit ${PAGES}`,
+        `select * from app.review_pages($1) order by finished, loss is null, loss desc, page limit ${PAGES}`,
         [source.id],
       )
-    ).map(pageRow);
+    ).map(reviewPage);
     const reviews = await many<ReportBody["reviews"][number]>(
       db,
       `select r.page, i.current_start "windowStart", i.current_end "windowEnd", v.version, v.decision, v.reason, v.alternative_explanation alternative, v.observation, p.published_at "publishedAt", o.result outcome, o.limitations
@@ -72,6 +69,7 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
        order by r.import_id = $1 desc, i.current_end desc, r.page limit ${PAGES}`,
       [source.id, project, source.current_end, source.previous_start],
     );
+    const total = summary.pages + summary.finished;
     const { created_at: _, id, ...declared } = source;
     const body: ReportBody = {
       format: "report-2",
@@ -79,7 +77,7 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
       source: { importId: id, ...declared },
       summary,
       pages,
-      pagesIncluded: summary.pages > PAGES ? `The first ${PAGES} of ${summary.pages} pages, largest loss first.` : "All pages.",
+      pagesIncluded: total > PAGES ? `The first ${PAGES} of ${total} pages, largest loss first and finished pages last.` : "All pages.",
       recommendations: (await recommendationsFor(db, source.id)).map((r) => ({
         page: r.page,
         title: templates[r.rule].title,
@@ -151,6 +149,8 @@ export function reportCsv(body: ReportBody): string {
     "ai_current_impressions",
     "click_loss",
     "status",
+    "ends_on",
+    "finished",
     "previous_start",
     "previous_end",
     "current_start",
@@ -167,6 +167,8 @@ export function reportCsv(body: ReportBody): string {
       ...side(p.aiCurrent),
       p.loss,
       p.status,
+      p.endsOn ?? null,
+      p.finished === undefined ? null : p.finished ? "yes" : "no",
       ...dates,
     ]),
   ]
@@ -181,6 +183,7 @@ const EXPORT_TABLES = [
   "query_facts",
   "property_totals",
   "ga4_facts",
+  "page_dates",
   "snapshots",
   "snapshot_findings",
   "questions",

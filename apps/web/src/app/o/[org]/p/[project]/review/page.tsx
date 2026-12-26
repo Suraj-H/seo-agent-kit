@@ -106,6 +106,11 @@ export default async function Page({
               Open the live page
             </a>
           </p>
+          {r.endsOn && (
+            <p className="notice">
+              This page’s end date is {day(r.endsOn)}. {r.endsOn < r.source.current_end && "After that day, fewer clicks are expected."}
+            </p>
+          )}
         </div>
       </div>
       <Source source={r.source} />

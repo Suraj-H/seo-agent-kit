@@ -154,6 +154,29 @@ test("an import shows two declines and two unmatched pages from saved rows", asy
   await expect(page.getByRole("cell", { name: /\+5 clicks/ })).toBeVisible();
 });
 
+test("finished pages move to their own list, and pages without a date say so", async () => {
+  const send = async (rows: string) => {
+    await page.goto(`${project}/sources`);
+    await page
+      .getByLabel(/End dates file/)
+      .setInputFiles({ name: "dates.csv", mimeType: "text/csv", buffer: Buffer.from(`page,ends_on\n${rows}`) });
+    await page.getByRole("button", { name: "Save end dates" }).click();
+    await expect(page.getByText("They replace the earlier list")).toBeVisible();
+    await page.goto(project);
+  };
+  await send("https://example.org/guide,2026-11-10");
+  await expect(page.getByRole("heading", { name: "1 page lost clicks" })).toBeVisible();
+  await expect(page.getByText("End date unknown")).toHaveCount(4);
+  await expect(page.getByRole("link", { name: "/guide", exact: true })).toHaveCount(0);
+  await shot(page, "weekly-current");
+  await page.getByRole("link", { name: /finished pages?, 1 of them/ }).click();
+  await expect(page.getByText("Ended 10 Nov 2026")).toBeVisible();
+  await page.getByRole("link", { name: "/guide", exact: true }).click();
+  await expect(page.getByText("fewer clicks are expected")).toBeVisible();
+  await send("");
+  await expect(page.getByRole("heading", { name: "2 pages lost clicks" })).toBeVisible();
+});
+
 test("a review is held, then approved, published and followed up", async () => {
   await page.goto(`${project}/content`);
   const form = page.locator("form", { has: page.getByRole("button", { name: "Save snapshot" }) });

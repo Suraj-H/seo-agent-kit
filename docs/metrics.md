@@ -34,3 +34,7 @@ A Search Console sync asks for the daily totals first. Both 28-day windows end o
 | Not available | A row is missing in either window. Only "insufficient evidence" can be recorded, and the edit stays on the list.                                              |
 
 The comparison pages are shown for the same two windows. None of this proves that the edit caused the change.
+
+## Finished pages
+
+A page is finished when its end date is before the last day of the current window. The date comes from the customer's file. The click loss of a finished page is calculated like any other, but the page is counted and listed apart, and it gets no suggestions. A page without a date is unknown, never finished. A page whose address differs from the file, for example by a query string, has no date. Calculated only in `app.review_pages`.

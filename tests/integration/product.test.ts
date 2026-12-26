@@ -18,6 +18,7 @@ let t: Tenant;
 let stranger: Tenant;
 const ops = {} as {
   db: typeof import("../../apps/web/src/server/db");
+  dates: typeof import("../../apps/web/src/server/ops/dates");
   imports: typeof import("../../apps/web/src/server/ops/imports");
   reviews: typeof import("../../apps/web/src/server/ops/reviews");
   content: typeof import("../../apps/web/src/server/ops/content");
@@ -39,8 +40,9 @@ before(async () => {
   [db, fixtures] = await Promise.all([testDatabase(), startFixtures()]);
   Object.assign(process.env, processEnv("web", db.name), { FIXTURE_URL: fixtures.url });
   const base = "../../apps/web/src/server";
-  [ops.db, ops.imports, ops.reviews, ops.content, ops.google, ops.vis, ops.recs, ops.reports, ops.ws] = await Promise.all([
+  [ops.db, ops.dates, ops.imports, ops.reviews, ops.content, ops.google, ops.vis, ops.recs, ops.reports, ops.ws] = await Promise.all([
     import(`${base}/db`),
+    import(`${base}/ops/dates`),
     import(`${base}/ops/imports`),
     import(`${base}/ops/reviews`),
     import(`${base}/ops/content`),
@@ -115,9 +117,55 @@ test("the demo import gives exactly the kit's expected result", async () => {
       aiCurrent: side(p.ai_current),
       loss: p.loss,
       status: p.status,
+      endsOn: null,
+      finished: false,
     })),
   );
-  assert.deepEqual(result?.summary, { pages: 5, declines: 2, excluded: 2 });
+  assert.deepEqual(result?.summary, { pages: 5, declines: 2, excluded: 2, dated: 0, finished: 0, finishedDeclines: 0 });
+});
+
+test("only a page whose end date has passed inside the window leaves the main list", async () => {
+  const send = (rows: string, who = t) => ops.dates.uploadDates(who, w.project, Buffer.from(`page,ends_on\n${rows}`));
+  const view = async (finished = false) => (await ops.imports.compare(t, w.project, undefined, undefined, finished))!;
+  const all = (await view()).rows;
+  const { source } = await view();
+  const [first, second] = all.map((r) => r.page) as [string, string];
+  // The last day itself is not over yet, so it does not count as finished.
+  await send(`${first},${source.current_end}`);
+  assert.deepEqual((await view(true)).rows, []);
+  assert.equal((await view()).rows[0]!.endsOn, source.current_end);
+
+  assert.equal(await send(`${first},${source.current_start}\r\n"${second}",2099-01-01\n`), 2);
+  const [current, finished] = [await view(), await view(true)];
+  assert.deepEqual(
+    finished.rows.map((r) => [r.page, r.loss]),
+    [[first, all[0]!.loss]],
+    "the loss itself does not change",
+  );
+  assert.deepEqual(
+    current.rows.map((r) => r.page),
+    all.slice(1).map((r) => r.page),
+    "a page with a later or unknown date stays",
+  );
+  assert.deepEqual(current.summary, { pages: 4, declines: 1, excluded: 2, dated: 1, finished: 1, finishedDeclines: 1 });
+  await ops.recs.refreshRecommendations(t, w.project, source.id);
+  assert.ok(!(await ops.recs.listRecommendations(t, source.id)).some((r) => r.page === first), "no advice for a finished page");
+
+  for (const bad of [`${second},2026-02-30`, "https://elsewhere.example/a,2026-11-01", `${first},2026-11-01\n${first},2026-11-02`, "x"])
+    await assert.rejects(send(bad), kind("invalid"), bad);
+  await assert.rejects(ops.dates.uploadDates(t, w.project, Buffer.from(first)), kind("invalid"), "no header");
+  const outsider = { user: stranger.user, org: w.org };
+  await assert.rejects(send(`${first},2026-11-01`, outsider), kind("not_found"));
+  await db.admin("insert into app.memberships (organization_id, user_id, email, role) values ($1, $2, $3, 'viewer')", [
+    w.org,
+    outsider.user.id,
+    outsider.user.email,
+  ]);
+  await assert.rejects(send("", outsider), kind("forbidden"), "a viewer cannot clear the list");
+  await db.admin("delete from app.memberships where organization_id = $1 and user_id = $2", [w.org, outsider.user.id]);
+  assert.equal((await view()).summary.finished, 1, "a refused file changes nothing");
+  await send("");
+  assert.deepEqual((await view()).rows, all, "a file with only the header clears the list");
 });
 
 test("the same upload twice, even at the same time, adds nothing", async () => {
