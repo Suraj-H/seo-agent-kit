@@ -11,8 +11,15 @@ async function link(to: string, pattern: RegExp): Promise<string> {
   let found = "";
   await expect(() => {
     const directory = process.env.E2E_MAIL ?? "";
-    const mails = readdirSync(directory).sort().map((f) => JSON.parse(readFileSync(join(directory, f), "utf8"))).filter((m) => m.to === to);
-    found = mails.map((m) => (m.text as string).match(pattern)?.[0]).filter(Boolean).at(-1) ?? "";
+    const mails = readdirSync(directory)
+      .sort()
+      .map((f) => JSON.parse(readFileSync(join(directory, f), "utf8")))
+      .filter((m) => m.to === to);
+    found =
+      mails
+        .map((m) => (m.text as string).match(pattern)?.[0])
+        .filter(Boolean)
+        .at(-1) ?? "";
     expect(found).not.toBe("");
   }).toPass({ timeout: 5000 });
   return found;
@@ -36,20 +43,41 @@ async function register(page: Page, email: string, next = "") {
   await expect(page.getByText("Check your email")).toBeVisible();
 }
 const upload = async (page: Page, periods: Buffer | string, pages: Buffer | string) => {
-  await page.getByLabel("Periods file (JSON)").setInputFiles({ name: "periods.json", mimeType: "application/json", buffer: Buffer.from(periods) });
+  await page
+    .getByLabel("Periods file (JSON)")
+    .setInputFiles({ name: "periods.json", mimeType: "application/json", buffer: Buffer.from(periods) });
   await page.getByLabel(/Pages file/).setInputFiles({ name: "pages.csv", mimeType: "text/csv", buffer: Buffer.from(pages) });
   await page.getByRole("button", { name: "Upload files" }).click();
 };
-const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true }); };
-const noSideScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+const shot = async (page: Page, name: string) => {
+  if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
+};
+const noSideScroll = async (page: Page) =>
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
-let page: Page; let project = ""; let errors: string[] = [];
-const watch = (p: Page) => { p.on("pageerror", (e) => errors.push(e.message)); p.on("console", (m) => { if (m.type() === "error" && !/status of (4\d\d)/.test(m.text())) errors.push(m.text()); }); };
-const fresh = async (browser: Browser) => { const p = await (await browser.newContext()).newPage(); watch(p); return p; };
+let page: Page;
+let project = "";
+let errors: string[] = [];
+const watch = (p: Page) => {
+  p.on("pageerror", (e) => errors.push(e.message));
+  p.on("console", (m) => {
+    if (m.type() === "error" && !/status of (4\d\d)/.test(m.text())) errors.push(m.text());
+  });
+};
+const fresh = async (browser: Browser) => {
+  const p = await (await browser.newContext()).newPage();
+  watch(p);
+  return p;
+};
 
 test.describe.configure({ mode: "serial" });
-test.beforeAll(async ({ browser }) => { page = await fresh(browser); });
-test.afterEach(() => { expect(errors).toEqual([]); errors = []; });
+test.beforeAll(async ({ browser }) => {
+  page = await fresh(browser);
+});
+test.afterEach(() => {
+  expect(errors).toEqual([]);
+  errors = [];
+});
 
 test("a new person verifies, signs in and creates a project", async () => {
   await page.goto("/");
@@ -172,7 +200,9 @@ test("an outage in one AI provider is never shown as a change", async () => {
   await page.goto(`${project}/visibility`);
   const add = async (name: string, whose: string, site: string) => {
     if (!(await page.getByLabel("Brand name").isVisible())) await page.locator("summary", { hasText: "Add a brand" }).click();
-    await page.getByLabel("Brand name").fill(name); await page.getByLabel("Whose brand is it?").selectOption(whose); await page.getByLabel("Its websites").fill(site);
+    await page.getByLabel("Brand name").fill(name);
+    await page.getByLabel("Whose brand is it?").selectOption(whose);
+    await page.getByLabel("Its websites").fill(site);
     await page.getByRole("button", { name: "Add brand" }).click();
     await expect(page.getByRole("heading", { name })).toBeVisible();
   };
@@ -182,10 +212,13 @@ test("an outage in one AI provider is never shown as a change", async () => {
   await page.getByRole("button", { name: "Add prompt" }).click();
   for (const set of ["baseline", "outage"]) {
     await page.goto(`${project}/visibility`);
-    if (!(await page.getByRole("button", { name: "Start run" }).isVisible())) await page.locator("summary", { hasText: "Start a run" }).click();
+    if (!(await page.getByRole("button", { name: "Start run" }).isVisible()))
+      await page.locator("summary", { hasText: "Start a run" }).click();
     await page.getByLabel("Synthetic answers to use").selectOption(set);
     await page.getByRole("button", { name: "Start run" }).click();
-    await expect(page.getByRole("heading", { name: set === "baseline" ? "4 of 4 answers can be counted" : "3 of 4 answers can be counted" })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: set === "baseline" ? "4 of 4 answers can be counted" : "3 of 4 answers can be counted" }),
+    ).toBeVisible();
   }
   await expect(page.getByText("so a combined trend would mislead")).toHaveCount(2);
   await shot(page, "ai-run");
@@ -195,7 +228,10 @@ test("an invited viewer reads but cannot change, and loses access at once", asyn
   const org = project.split("/p/")[0] ?? "";
   await page.goto(`${org}/settings`);
   await page.getByLabel("Email address").fill(guest);
-  await page.locator("form", { has: page.getByRole("button", { name: "Send invitation" }) }).getByLabel("Role").selectOption("viewer");
+  await page
+    .locator("form", { has: page.getByRole("button", { name: "Send invitation" }) })
+    .getByLabel("Role")
+    .selectOption("viewer");
   await page.getByRole("button", { name: "Send invitation" }).click();
   await expect(page.getByText(`Invitation sent to ${guest}`)).toBeVisible();
   const invitation = await link(guest, /http\S+\/invite\/\S+/);
@@ -223,7 +259,8 @@ test("an invited viewer reads but cannot change, and loses access at once", asyn
   await other.getByLabel("Name").fill("Beta");
   await other.getByRole("button", { name: "Create organisation" }).click();
   await expect(other.getByRole("heading", { name: "Beta" })).toBeVisible();
-  const report = (await page.goto(`${project}/reports`), await page.getByRole("link", { name: "Week 48" }).getAttribute("href"));
+  await page.goto(`${project}/reports`);
+  const report = await page.getByRole("link", { name: "Week 48" }).getAttribute("href");
   expect((await other.request.get(`${report}/download`)).status()).toBe(404);
   await other.context().close();
 });

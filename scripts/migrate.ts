@@ -6,7 +6,9 @@ import { databaseUrl, root, withClient } from "./config";
 /** Applies each SQL file once, in name order, as the schema owner. An edited applied file is an error. */
 export async function migrate(schema: "auth" | "app", url: string): Promise<number> {
   const directory = join(root, "db", schema);
-  const files = readdirSync(directory).filter((f) => f.endsWith(".sql")).sort();
+  const files = readdirSync(directory)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
   return withClient(url, async (c) => {
     await c.query("select pg_advisory_lock(hashtext('sak_migrations'))");
     await c.query(`create table if not exists ${schema}.schema_migrations

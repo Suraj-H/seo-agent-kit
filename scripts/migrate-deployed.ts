@@ -2,9 +2,15 @@
 import { bootstrapWith } from "./config";
 import { migrate } from "./migrate";
 
-const need = (name: string) => process.env[name] || (() => { throw new Error(`${name} is not set`); })();
+const need = (name: string) =>
+  process.env[name] ||
+  (() => {
+    throw new Error(`${name} is not set`);
+  })();
 const [host, database] = [need("DB_HOST"), need("DB_NAME")];
-const passwords: Record<string, string> = Object.fromEntries(["auth_owner", "app_owner", "web_auth", "web_app", "worker"].map((role) => [role, need(`PASSWORD_${role.toUpperCase()}`)]));
+const passwords: Record<string, string> = Object.fromEntries(
+  ["auth_owner", "app_owner", "web_auth", "web_app", "worker"].map((role) => [role, need(`PASSWORD_${role.toUpperCase()}`)]),
+);
 const address = (user: string, password: string, name: string) =>
   `postgres://${user}:${encodeURIComponent(password)}@${host}:5432/${name}?sslmode=verify-full&sslrootcert=/etc/ssl/rds.pem`;
 

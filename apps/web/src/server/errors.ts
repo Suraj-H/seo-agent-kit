@@ -2,7 +2,10 @@ export type ErrorKind = "unauthenticated" | "forbidden" | "not_found" | "invalid
 
 /** An expected problem. The message is safe to show to the user. */
 export class AppError extends Error {
-  constructor(readonly kind: ErrorKind, message: string) {
+  constructor(
+    readonly kind: ErrorKind,
+    message: string,
+  ) {
     super(message);
     this.name = "AppError";
   }
@@ -22,7 +25,10 @@ const known: Record<string, [ErrorKind, string]> = {
   SAK05: ["conflict", "This event was already received with different content."],
   SAK06: ["limit", "Your plan's limit is reached."],
   SAK07: ["conflict", "Only the latest approved version can be recorded as published."],
-  SAK08: ["invalid", "Choose a follow-up import whose earlier window ends before the publication date and whose later window starts after it."],
+  SAK08: [
+    "invalid",
+    "Choose a follow-up import whose earlier window ends before the publication date and whose later window starts after it.",
+  ],
   SAK09: ["conflict", "The connection changed while you were connecting. Try again."],
   SAK10: ["invalid", "The snapshot belongs to a different page."],
   SAK11: ["invalid", "The passage was not found word for word in the snapshot. Copy it from the snapshot text."],

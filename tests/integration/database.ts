@@ -23,9 +23,10 @@ export async function testDatabase() {
     const client = await pool("web_app", max).connect();
     try {
       await client.query("begin");
-      await client.query("select set_config('app.user_id', $1, true), set_config('app.user_email', $2, true), set_config('app.org_id', $3, true)", [
-        who?.id ?? "", who?.email ?? "", org ?? "",
-      ]);
+      await client.query(
+        "select set_config('app.user_id', $1, true), set_config('app.user_email', $2, true), set_config('app.org_id', $3, true)",
+        [who?.id ?? "", who?.email ?? "", org ?? ""],
+      );
       const result = await run(client);
       await client.query("commit");
       return result;
@@ -38,10 +39,29 @@ export async function testDatabase() {
   }
   async function workspace(owner: Person, label: string) {
     const org: string = await as(owner, null, async (c) => (await c.query("select app.create_organization($1) id", [label])).rows[0].id);
-    const project: string = await as(owner, org, async (c) =>
-      (await c.query("insert into app.projects (organization_id, name, created_by) values ($1, $2, $3) returning id", [org, label, owner.id])).rows[0].id);
-    const site: string = await as(owner, org, async (c) =>
-      (await c.query("insert into app.sites (organization_id, project_id, origin) values ($1, $2, 'https://example.org') returning id", [org, project])).rows[0].id);
+    const project: string = await as(
+      owner,
+      org,
+      async (c) =>
+        (
+          await c.query("insert into app.projects (organization_id, name, created_by) values ($1, $2, $3) returning id", [
+            org,
+            label,
+            owner.id,
+          ])
+        ).rows[0].id,
+    );
+    const site: string = await as(
+      owner,
+      org,
+      async (c) =>
+        (
+          await c.query("insert into app.sites (organization_id, project_id, origin) values ($1, $2, 'https://example.org') returning id", [
+            org,
+            project,
+          ])
+        ).rows[0].id,
+    );
     return { owner, org, project, site };
   }
   /** Full access, for arranging data and for checking what is really stored. */

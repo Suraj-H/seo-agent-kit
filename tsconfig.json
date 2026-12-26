@@ -1,7 +1,17 @@
 {
   "compilerOptions": {
-    "target": "ES2023", "lib": ["ES2023", "dom", "dom.iterable"], "module": "ESNext", "moduleResolution": "bundler", "strict": true, "noUncheckedIndexedAccess": true,
-    "noEmit": true, "skipLibCheck": true, "jsx": "react-jsx", "types": ["node"], "paths": { "@/*": ["./apps/web/src/*"] }
+    "target": "ES2023",
+    "lib": ["ES2023", "dom", "dom.iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "paths": { "@/*": ["./apps/web/src/*"] }
   },
-  "include": ["scripts", "tests", "playwright.config.ts"], "exclude": ["scripts/generate-auth-sql.ts"]
+  "include": ["scripts", "tests", "playwright.config.ts"],
+  "exclude": ["scripts/generate-auth-sql.ts"]
 }

@@ -15,10 +15,40 @@ const problems: Record<string, string> = {
 export default async function Page({ searchParams }: { searchParams: Promise<{ google?: string }> }) {
   const user = await pageUser();
   const [organizations, { google }] = [await listOrganizations(user), await searchParams];
-  return <><Top email={user.email} organizations={organizations} /><main id="content">
-    {google && <p role="alert" className="notice">{problems[google] ?? problems.unavailable}</p>}
-    <div className="cols">
-      <section><h1>Your organisations</h1>{organizations.length ? <ul>{organizations.map((o) => <li key={o.id}><Link href={`/o/${o.id}`}>{o.name}</Link>, {words(o.role).toLowerCase()}</li>)}</ul> : <p>You are not in an organisation yet. Create one, or open an invitation link from your email.</p>}</section>
-      <section><h2>Create an organisation</h2><Form action={createOrganization} submit="Create organisation"><Field label="Name"><input name="name" required maxLength={200} /></Field></Form></section>
-    </div></main></>;
+  return (
+    <>
+      <Top email={user.email} organizations={organizations} />
+      <main id="content">
+        {google && (
+          <p role="alert" className="notice">
+            {problems[google] ?? problems.unavailable}
+          </p>
+        )}
+        <div className="cols">
+          <section>
+            <h1>Your organisations</h1>
+            {organizations.length ? (
+              <ul>
+                {organizations.map((o) => (
+                  <li key={o.id}>
+                    <Link href={`/o/${o.id}`}>{o.name}</Link>, {words(o.role).toLowerCase()}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>You are not in an organisation yet. Create one, or open an invitation link from your email.</p>
+            )}
+          </section>
+          <section>
+            <h2>Create an organisation</h2>
+            <Form action={createOrganization} submit="Create organisation">
+              <Field label="Name">
+                <input name="name" required maxLength={200} />
+              </Field>
+            </Form>
+          </section>
+        </div>
+      </main>
+    </>
+  );
 }

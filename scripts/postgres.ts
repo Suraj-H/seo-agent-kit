@@ -22,7 +22,11 @@ export async function start(dataDir = mainDataDir, onPort = port): Promise<void>
     const passwordFile = join(localDir, "initdb-password");
     writeFileSync(passwordFile, secrets().roles.postgres, { mode: 0o600 });
     try {
-      execFileSync(initdb, ["-D", dataDir, "-U", "postgres", "-A", "scram-sha-256", `--pwfile=${passwordFile}`, "-E", "UTF8", "--locale=C"], { stdio: "pipe" });
+      execFileSync(
+        initdb,
+        ["-D", dataDir, "-U", "postgres", "-A", "scram-sha-256", `--pwfile=${passwordFile}`, "-E", "UTF8", "--locale=C"],
+        { stdio: "pipe" },
+      );
     } finally {
       rmSync(passwordFile);
     }

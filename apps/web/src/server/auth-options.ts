@@ -23,7 +23,11 @@ export function authOptions(sendMail: (mail: AuthMail) => Promise<void>) {
       expiresIn: 60 * 60,
       autoSignInAfterVerification: false,
       sendVerificationEmail: async ({ user, url }) => {
-        await sendMail({ to: user.email, subject: "Verify your email address", text: `Verify your email address within one hour:\n${url}` });
+        await sendMail({
+          to: user.email,
+          subject: "Verify your email address",
+          text: `Verify your email address within one hour:\n${url}`,
+        });
       },
     },
     session: {

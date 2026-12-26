@@ -18,7 +18,14 @@ export async function orgPage(params: Promise<{ org: string }>) {
   const [{ org }, user] = [await params, await pageUser()];
   const organizations = await listOrganizations(user);
   const organization = organizations.find((o) => o.id === org) ?? notFound();
-  return { user, organizations, organization, t: { user, org } satisfies Tenant, canEdit: organization.role !== "viewer", isOwner: organization.role === "owner" };
+  return {
+    user,
+    organizations,
+    organization,
+    t: { user, org } satisfies Tenant,
+    canEdit: organization.role !== "viewer",
+    isOwner: organization.role === "owner",
+  };
 }
 export async function projectPage(params: Promise<{ org: string; project: string }>) {
   const context = await orgPage(params);

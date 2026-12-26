@@ -60,7 +60,8 @@ export async function bootstrapWith(url: (database: string) => string, database:
     });
   });
 }
-export const bootstrap = (database: string, onPort = port) => bootstrapWith((d) => databaseUrl("postgres", d, onPort), database, secrets().roles);
+export const bootstrap = (database: string, onPort = port) =>
+  bootstrapWith((d) => databaseUrl("postgres", d, onPort), database, secrets().roles);
 
 export function processEnv(name: "web" | "worker", database: string): Record<string, string> {
   const s = secrets();

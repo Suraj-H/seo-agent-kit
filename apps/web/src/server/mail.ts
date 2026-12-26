@@ -11,5 +11,7 @@ export async function sendMail(mail: AuthMail): Promise<void> {
   if (!directory) throw new Error("No mail provider is configured");
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const sentAt = new Date().toISOString();
-  await writeFile(join(directory, `${sentAt.replaceAll(":", "-")}-${randomUUID()}.json`), JSON.stringify({ sentAt, ...mail }, null, 2), { mode: 0o600 });
+  await writeFile(join(directory, `${sentAt.replaceAll(":", "-")}-${randomUUID()}.json`), JSON.stringify({ sentAt, ...mail }, null, 2), {
+    mode: 0o600,
+  });
 }

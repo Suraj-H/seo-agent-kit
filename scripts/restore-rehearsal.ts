@@ -10,15 +10,22 @@ import { start, stop } from "./postgres";
 const [source, restored] = [join(localDir, "rehearsal-source"), join(localDir, "rehearsal-restored")];
 const [sourcePort, restoredPort] = [54330, 54331];
 const name = "sak_rehearsal";
-const admin = <T>(port: number, sql: string, values: unknown[] = []) => withClient(databaseUrl("postgres", name, port), async (c) => (await c.query(sql, values)).rows as T[]);
-const clean = async () => { await stop(source); await stop(restored); for (const d of [source, restored]) rmSync(d, { recursive: true, force: true }); };
+const admin = <T>(port: number, sql: string, values: unknown[] = []) =>
+  withClient(databaseUrl("postgres", name, port), async (c) => (await c.query(sql, values)).rows as T[]);
+const clean = async () => {
+  await stop(source);
+  await stop(restored);
+  for (const d of [source, restored]) rmSync(d, { recursive: true, force: true });
+};
 
 await clean();
 try {
   await start(source, sourcePort);
   await bootstrap(name, sourcePort);
   for (const schema of ["auth", "app"] as const) await migrate(schema, databaseUrl(`${schema}_owner`, name, sourcePort));
-  await admin(sourcePort, `do $$ declare o uuid; p uuid; begin
+  await admin(
+    sourcePort,
+    `do $$ declare o uuid; p uuid; begin
     for i in 1..3 loop
       perform set_config('app.user_id', 'user_' || i, true), set_config('app.user_email', i || '@example.test', true);
       o := app.create_organization('Org ' || i);
@@ -26,8 +33,10 @@ try {
         insert into app.projects (organization_id, name, created_by) values (o, 'Project ' || j, 'user') returning id into p;
         insert into app.sites (organization_id, project_id, origin) values (o, p, 'https://example.org');
       end loop;
-    end loop; end $$`);
-  const counts = "select (select count(*)::int from app.organizations) organizations, (select count(*)::int from app.projects) projects, (select count(*)::int from app.sites) sites, (select count(*)::int from app.memberships) memberships";
+    end loop; end $$`,
+  );
+  const counts =
+    "select (select count(*)::int from app.organizations) organizations, (select count(*)::int from app.projects) projects, (select count(*)::int from app.sites) sites, (select count(*)::int from app.memberships) memberships";
   const atBackup = (await admin(sourcePort, counts))[0];
   await stop(source);
   cpSync(source, restored, { recursive: true });
@@ -37,14 +46,21 @@ try {
   await start(source, sourcePort);
   const [victim] = await admin<{ id: string }>(sourcePort, "select id from app.projects order by id limit 1");
   await admin(sourcePort, "select app.reapply_deletions(array[$1]::uuid[])", [victim?.id]);
-  const tombstones = (await admin<{ project_id: string }>(sourcePort, "select project_id from app.deletion_tombstones")).map((t) => t.project_id);
+  const tombstones = (await admin<{ project_id: string }>(sourcePort, "select project_id from app.deletion_tombstones")).map(
+    (t) => t.project_id,
+  );
 
   const began = performance.now();
   await start(restored, restoredPort);
   assert.deepEqual((await admin(restoredPort, counts))[0], atBackup, "the restored rows match the backup");
   await admin(restoredPort, "select app.reapply_deletions($1::uuid[])", [tombstones]);
-  assert.equal((await admin(restoredPort, "select 1 from app.projects where id = $1", [victim?.id])).length, 0, "the deleted project stays deleted");
-  for (const schema of ["auth", "app"] as const) assert.equal(await migrate(schema, databaseUrl(`${schema}_owner`, name, restoredPort)), 0, "no migration is pending");
+  assert.equal(
+    (await admin(restoredPort, "select 1 from app.projects where id = $1", [victim?.id])).length,
+    0,
+    "the deleted project stays deleted",
+  );
+  for (const schema of ["auth", "app"] as const)
+    assert.equal(await migrate(schema, databaseUrl(`${schema}_owner`, name, restoredPort)), 0, "no migration is pending");
   await withClient(databaseUrl("web_app", name, restoredPort), async (c) => {
     assert.equal((await c.query("select id from app.projects")).rowCount, 0, "row security still closes unknown access");
     const [org] = await admin<{ id: string }>(restoredPort, "select id from app.organizations where name = 'Org 2'");
@@ -53,7 +69,9 @@ try {
     assert.equal((await c.query("select id from app.projects")).rowCount, 2, "a member reads their own projects");
     await c.query("rollback");
   });
-  console.log(`Restore rehearsal passed in ${((performance.now() - began) / 1000).toFixed(1)} s for ${JSON.stringify(atBackup)}. This is a small synthetic database.`);
+  console.log(
+    `Restore rehearsal passed in ${((performance.now() - began) / 1000).toFixed(1)} s for ${JSON.stringify(atBackup)}. This is a small synthetic database.`,
+  );
 } finally {
   await clean();
 }

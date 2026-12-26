@@ -13,7 +13,15 @@ export function describe(error: unknown): string {
   const known = toAppError(error);
   if (known) return known.message;
   const id = randomUUID();
-  console.error(JSON.stringify({ level: "error", id, name: (error as Error)?.name, code: (error as { code?: string })?.code, message: (error as Error)?.message }));
+  console.error(
+    JSON.stringify({
+      level: "error",
+      id,
+      name: (error as Error)?.name,
+      code: (error as { code?: string })?.code,
+      message: (error as Error)?.message,
+    }),
+  );
   return `Something went wrong. Try again. If it continues, report this reference: ${id}`;
 }
 

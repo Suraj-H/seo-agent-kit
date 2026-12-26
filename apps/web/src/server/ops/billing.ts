@@ -6,8 +6,12 @@ import { env } from "../env";
 import { AppError, toAppError } from "../errors";
 
 const event = z.strictObject({
-  id: z.string().min(1).max(200), organizationId: z.uuid(), type: z.literal("subscription.changed"),
-  plan: z.enum(["trial", "team"]), status: z.enum(["active", "past_due", "cancelled"]), occurredAt: z.iso.datetime({ offset: true }),
+  id: z.string().min(1).max(200),
+  organizationId: z.uuid(),
+  type: z.literal("subscription.changed"),
+  plan: z.enum(["trial", "team"]),
+  status: z.enum(["active", "past_due", "cancelled"]),
+  occurredAt: z.iso.datetime({ offset: true }),
 });
 
 /**
@@ -22,7 +26,15 @@ export async function receiveBillingEvent(body: Buffer, signature: string | null
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new AppError("forbidden", "The signature is not valid.");
   const e = event.parse(JSON.parse(body.toString("utf8")));
   try {
-    const { rows } = await pool("app").query("select app.apply_billing_event($1, $2, $3, $4, $5, $6, $7) result", [e.id, e.organizationId, e.type, e.plan, e.status, e.occurredAt, body]);
+    const { rows } = await pool("app").query("select app.apply_billing_event($1, $2, $3, $4, $5, $6, $7) result", [
+      e.id,
+      e.organizationId,
+      e.type,
+      e.plan,
+      e.status,
+      e.occurredAt,
+      body,
+    ]);
     return rows[0].result as string;
   } catch (error) {
     throw toAppError(error) ?? error;

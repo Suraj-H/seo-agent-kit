@@ -1,14 +1,18 @@
 // Starts the fixtures, the worker and the web app, and stops all of them together.
 import { type ChildProcess, spawn } from "node:child_process";
 import { join } from "node:path";
-import { localDir, processEnv, root } from "./config";
 import { startFixtures } from "../tests/fixtures/server";
+import { localDir, processEnv, root } from "./config";
 
 const fixtures = await startFixtures(3199);
 const children: ChildProcess[] = [];
 const run = (command: string, args: string[], cwd: string, env: Record<string, string>) => {
   // Each process receives only its own settings, plus the basics a program needs to start.
-  const base = Object.fromEntries(["PATH", "HOME", "TMPDIR", "TERM", "LANG", "CARGO_HOME", "RUSTUP_HOME"].flatMap((k) => (process.env[k] ? [[k, process.env[k] as string]] : [])));
+  const base = Object.fromEntries(
+    ["PATH", "HOME", "TMPDIR", "TERM", "LANG", "CARGO_HOME", "RUSTUP_HOME"].flatMap((k) =>
+      process.env[k] ? [[k, process.env[k] as string]] : [],
+    ),
+  );
   const child = spawn(command, args, { cwd, env: { ...base, ...env, FIXTURE_URL: fixtures.url }, stdio: "inherit" });
   child.on("exit", (code) => stop(code ?? 0));
   children.push(child);

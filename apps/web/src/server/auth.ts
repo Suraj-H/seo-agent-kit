@@ -18,7 +18,10 @@ function create() {
     secret: BETTER_AUTH_SECRET,
     baseURL: BETTER_AUTH_URL,
     trustedOrigins: [new URL(BETTER_AUTH_URL).origin],
-    advanced: { useSecureCookies: APP_ENV !== "local", ipAddress: { ipAddressHeaders: ["x-forwarded-for"], ...(TRUSTED_PROXIES.length ? { trustedProxies: TRUSTED_PROXIES } : {}) } },
+    advanced: {
+      useSecureCookies: APP_ENV !== "local",
+      ipAddress: { ipAddressHeaders: ["x-forwarded-for"], ...(TRUSTED_PROXIES.length ? { trustedProxies: TRUSTED_PROXIES } : {}) },
+    },
     logger: { level: "error" },
   });
 }
@@ -31,7 +34,12 @@ export type SignedIn = User & { name: string; sessionStartedAt: Date };
 export const currentUser = cache(async (): Promise<SignedIn | null> => {
   const session = await auth().api.getSession({ headers: await headers() });
   if (!session?.user.emailVerified) return null;
-  return { id: session.user.id, email: session.user.email.toLowerCase(), name: session.user.name, sessionStartedAt: session.session.createdAt };
+  return {
+    id: session.user.id,
+    email: session.user.email.toLowerCase(),
+    name: session.user.name,
+    sessionStartedAt: session.session.createdAt,
+  };
 });
 
 /** For pages: sends visitors to sign in. */

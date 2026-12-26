@@ -12,10 +12,13 @@ export async function once<T>(db: Db, t: Tenant, key: string, operation: string,
   z.uuid("Reload the page and try again.").parse(key);
   const sha = createHash("sha256").update(JSON.stringify(input)).digest("hex");
   const added = await db.query(
-    "insert into app.request_keys (organization_id, user_id, key, operation, input_sha256) values ($1, $2, $3, $4, $5) on conflict do nothing", [t.org, t.user.id, key, operation, sha]);
+    "insert into app.request_keys (organization_id, user_id, key, operation, input_sha256) values ($1, $2, $3, $4, $5) on conflict do nothing",
+    [t.org, t.user.id, key, operation, sha],
+  );
   if (!added.rowCount) {
     const { rows } = await db.query("select operation, input_sha256, result from app.request_keys where key = $1", [key]);
-    if (rows[0]?.operation !== operation || rows[0]?.input_sha256 !== sha) throw new AppError("conflict", "This form was already sent with different values. Reload the page and try again.");
+    if (rows[0]?.operation !== operation || rows[0]?.input_sha256 !== sha)
+      throw new AppError("conflict", "This form was already sent with different values. Reload the page and try again.");
     return rows[0].result as T;
   }
   const result = await run();

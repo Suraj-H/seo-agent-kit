@@ -6,7 +6,9 @@ const status = { unauthenticated: 401, forbidden: 403, not_found: 404, invalid: 
 export async function POST(request: Request) {
   if (Number(request.headers.get("content-length") ?? 0) > 65_536) return Response.json({ error: "Too large" }, { status: 413 });
   try {
-    return Response.json({ result: await receiveBillingEvent(Buffer.from(await request.arrayBuffer()), request.headers.get("x-signature")) });
+    return Response.json({
+      result: await receiveBillingEvent(Buffer.from(await request.arrayBuffer()), request.headers.get("x-signature")),
+    });
   } catch (error) {
     const known = toAppError(error);
     return Response.json({ error: describe(error) }, { status: known ? status[known.kind] : 400 });

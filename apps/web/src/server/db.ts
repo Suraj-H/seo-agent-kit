@@ -23,9 +23,11 @@ const store = globalThis as unknown as { sakPools?: Record<string, pg.Pool> };
 /** Kept on globalThis so development reloads do not open new pools. */
 export function pool(name: "app" | "auth"): pg.Pool {
   store.sakPools ??= {};
-  store.sakPools[name] ??= new pg.Pool(name === "app"
-    ? { connectionString: withPassword(env().APP_DATABASE_URL, env().APP_DATABASE_PASSWORD), max: 10 }
-    : { connectionString: withPassword(env().AUTH_DATABASE_URL, env().AUTH_DATABASE_PASSWORD), max: 5, options: "-c search_path=auth" });
+  store.sakPools[name] ??= new pg.Pool(
+    name === "app"
+      ? { connectionString: withPassword(env().APP_DATABASE_URL, env().APP_DATABASE_PASSWORD), max: 10 }
+      : { connectionString: withPassword(env().AUTH_DATABASE_URL, env().AUTH_DATABASE_PASSWORD), max: 5, options: "-c search_path=auth" },
+  );
   return store.sakPools[name];
 }
 export async function closePools() {
@@ -44,13 +46,21 @@ export const isId = (value: string) => uuid.test(value);
  * Runs one transaction as a verified user. The database derives the organisation from the user's
  * active membership, so a guessed organisation id gives an empty result, not access.
  */
-export async function transaction<T>(user: User, org: string | null, run: (db: Db) => Promise<T>, isolation: "read committed" | "repeatable read" = "read committed"): Promise<T> {
+export async function transaction<T>(
+  user: User,
+  org: string | null,
+  run: (db: Db) => Promise<T>,
+  isolation: "read committed" | "repeatable read" = "read committed",
+): Promise<T> {
   if (org !== null && !isId(org)) throw new AppError("not_found", "This item was not found.");
   const client = await pool("app").connect();
   let broken: Error | undefined;
   try {
     await client.query(`begin isolation level ${isolation}`);
-    await client.query("select set_config('app.user_id', $1, true), set_config('app.user_email', $2, true), set_config('app.org_id', $3, true)", [user.id, user.email, org ?? ""]);
+    await client.query(
+      "select set_config('app.user_id', $1, true), set_config('app.user_email', $2, true), set_config('app.org_id', $3, true)",
+      [user.id, user.email, org ?? ""],
+    );
     if (org !== null) {
       const { rows } = await client.query("select app.org_id() org");
       if (!rows[0].org) throw new AppError("not_found", "This item was not found.");
@@ -59,7 +69,9 @@ export async function transaction<T>(user: User, org: string | null, run: (db: D
     await client.query("commit");
     return result;
   } catch (error) {
-    await client.query("rollback").catch((e: Error) => { broken = e; });
+    await client.query("rollback").catch((e: Error) => {
+      broken = e;
+    });
     throw toAppError(error) ?? error;
   } finally {
     client.release(broken);
