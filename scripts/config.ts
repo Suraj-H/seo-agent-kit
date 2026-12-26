@@ -41,21 +41,26 @@ export async function withClient<T>(url: string, run: (client: pg.Client) => Pro
   }
 }
 
-/** Creates roles, schemas and grants for one database. Safe to repeat. */
-export async function bootstrap(database: string, onPort = port): Promise<void> {
-  await withClient(databaseUrl("postgres", "postgres", onPort), async (admin) => {
-    // Roles belong to the whole cluster, so two test files must not create or alter them at the same time.
+/**
+ * Creates roles, schemas and grants for one database. Safe to repeat. The administrator needs
+ * CREATEROLE and CREATEDB only, because a managed PostgreSQL service gives no superuser.
+ */
+export async function bootstrapWith(url: (database: string) => string, database: string, passwords: Record<string, string>): Promise<void> {
+  await withClient(url("postgres"), async (admin) => {
+    // Roles belong to the whole cluster, so two runs must not create or alter them at the same time.
     await admin.query("select pg_advisory_lock(hashtext('sak_bootstrap'))");
     const found = await admin.query("select 1 from pg_database where datname = $1", [database]);
     if (!found.rowCount) await admin.query(`create database ${pg.escapeIdentifier(database)}`);
-    await withClient(databaseUrl("postgres", database, onPort), async (c) => {
+    await withClient(url(database), async (c) => {
       for (const role of roles.slice(1)) {
-        await c.query("select set_config($1, $2, false)", [`bootstrap.${role}`, secrets().roles[role as Role]]);
+        if (!passwords[role]) throw new Error(`No password was given for ${role}`);
+        await c.query("select set_config($1, $2, false)", [`bootstrap.${role}`, passwords[role]]);
       }
       await c.query(readFileSync(join(root, "db/bootstrap/roles.sql"), "utf8"));
     });
   });
 }
+export const bootstrap = (database: string, onPort = port) => bootstrapWith((d) => databaseUrl("postgres", d, onPort), database, secrets().roles);
 
 export function processEnv(name: "web" | "worker", database: string): Record<string, string> {
   const s = secrets();

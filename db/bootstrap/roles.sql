@@ -12,6 +12,13 @@ begin
   end loop;
 end $$;
 
+-- A managed administrator is not a superuser. It must hold the owner roles to give them their schemas.
+do $$ begin
+  if not (select rolsuper from pg_roles where rolname = current_user) then
+    execute format('grant auth_owner, app_owner to %I', current_user);
+  end if;
+end $$;
+
 -- In each application database:
 revoke all on schema public from public;
 create schema if not exists auth;

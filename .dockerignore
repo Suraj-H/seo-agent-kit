@@ -1,0 +1,11 @@
+**/node_modules
+**/.next
+**/.DS_Store
+.git
+.local
+.env*
+target
+cdk.out
+docs
+search-handoff
+test-results

@@ -1,0 +1,47 @@
+# Targets: web, worker, migrate. Build for linux/arm64. No secret is needed to build any of them.
+FROM node:22.19.0-bookworm-slim AS node-base
+RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
+WORKDIR /src
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/web/package.json apps/web/
+COPY infra/cdk/package.json infra/cdk/
+
+FROM node-base AS web-build
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN pnpm install --frozen-lockfile --filter @sak/web
+COPY tsconfig.json ./
+COPY apps/web apps/web
+RUN pnpm --filter @sak/web build
+
+FROM node:22.19.0-bookworm-slim AS web
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
+WORKDIR /app
+COPY --from=web-build /src/apps/web/.next/standalone ./
+COPY infra/certs/rds-global-bundle.pem /etc/ssl/rds.pem
+USER node
+EXPOSE 3000
+CMD ["node", "apps/web/server.js"]
+
+FROM rust:1.99.1-slim-bookworm AS worker-build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake gcc g++ make && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY workers workers
+COPY tests/fixtures/demo tests/fixtures/demo
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim AS worker
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+COPY infra/certs/rds-global-bundle.pem /etc/ssl/rds.pem
+COPY --from=worker-build /src/target/release/processor /usr/local/bin/processor
+USER 65532:65532
+CMD ["processor"]
+
+FROM node-base AS migrate
+RUN pnpm install --frozen-lockfile --filter seo-agent-kit --ignore-scripts
+COPY tsconfig.json ./
+COPY scripts scripts
+COPY db db
+COPY infra/certs/rds-global-bundle.pem /etc/ssl/rds.pem
+USER node
+CMD ["node_modules/.bin/tsx", "scripts/migrate-deployed.ts"]

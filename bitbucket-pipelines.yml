@@ -1,0 +1,47 @@
+# Pull requests and branches only run checks. They have no AWS role and no secrets.
+# The dev deployment is a manual step and needs an approved "dev" deployment environment in Bitbucket.
+image: rust:1.99.1-bookworm
+
+definitions:
+  caches:
+    cargo: /usr/local/cargo/registry
+    pnpm: /root/.local/share/pnpm/store
+  steps:
+    - step: &check
+        name: Check, build and synthesize
+        size: 2x
+        caches: [cargo, pnpm]
+        script:
+          - curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs cmake
+          - rustup component add clippy rustfmt
+          - corepack enable && corepack prepare pnpm@10.32.1 --activate
+          - pnpm install --frozen-lockfile
+          # PostgreSQL refuses to run as root, so the checks run as an ordinary user.
+          - useradd -m ci && chown -R ci . /usr/local/cargo
+          - su ci -c "export PATH=$PATH CARGO_HOME=/usr/local/cargo RUSTUP_HOME=$RUSTUP_HOME && pnpm local:up && pnpm check && pnpm build && pnpm infra:synth && pnpm local:down"
+    - step: &images
+        name: Build and push images
+        deployment: dev
+        oidc: true
+        size: 2x
+        image: amazon/aws-cli:2.31.0
+        services: [docker]
+        script:
+          - test -n "$AWS_PUSH_ROLE_ARN" && test -n "$AWS_ACCOUNT_ID"
+          - export AWS_REGION=ap-south-1 AWS_ROLE_ARN=$AWS_PUSH_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE=$(pwd)/web-identity-token
+          - echo "$BITBUCKET_STEP_OIDC_TOKEN" > web-identity-token
+          - REGISTRY=$AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com
+          - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
+          - for t in web worker migrate; do docker buildx build --platform linux/arm64 --target $t -t $REGISTRY/sak/$t:$BITBUCKET_COMMIT --push .; done
+          - rm web-identity-token
+
+pipelines:
+  default:
+    - step: *check
+  pull-requests:
+    "**":
+      - step: *check
+  custom:
+    build-dev-images:
+      - step: *check
+      - step: *images

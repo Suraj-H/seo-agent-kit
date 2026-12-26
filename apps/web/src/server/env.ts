@@ -8,6 +8,9 @@ const schema = z.object({
   BETTER_AUTH_SECRET: z.string().min(32),
   AUTH_DATABASE_URL: z.string().min(1),
   APP_DATABASE_URL: z.string().min(1),
+  /** Set when the platform injects a password apart from the address. */
+  AUTH_DATABASE_PASSWORD: z.string().optional(),
+  APP_DATABASE_PASSWORD: z.string().optional(),
   TOKEN_KEY: z.base64().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes in base64"),
   TOKEN_KEY_REFERENCE: z.string().default("local"),
   MAIL_SINK_DIR: z.string().optional(),

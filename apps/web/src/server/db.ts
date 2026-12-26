@@ -12,13 +12,20 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (v) => {
 });
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, Number);
 
+function withPassword(address: string, password: string | undefined): string {
+  if (!password) return address;
+  const url = new URL(address);
+  url.password = encodeURIComponent(password);
+  return url.href;
+}
+
 const store = globalThis as unknown as { sakPools?: Record<string, pg.Pool> };
 /** Kept on globalThis so development reloads do not open new pools. */
 export function pool(name: "app" | "auth"): pg.Pool {
   store.sakPools ??= {};
   store.sakPools[name] ??= new pg.Pool(name === "app"
-    ? { connectionString: env().APP_DATABASE_URL, max: 10 }
-    : { connectionString: env().AUTH_DATABASE_URL, max: 5, options: "-c search_path=auth" });
+    ? { connectionString: withPassword(env().APP_DATABASE_URL, env().APP_DATABASE_PASSWORD), max: 10 }
+    : { connectionString: withPassword(env().AUTH_DATABASE_URL, env().AUTH_DATABASE_PASSWORD), max: 5, options: "-c search_path=auth" });
   return store.sakPools[name];
 }
 export async function closePools() {

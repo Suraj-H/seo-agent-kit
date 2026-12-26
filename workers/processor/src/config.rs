@@ -73,7 +73,7 @@ impl Config {
         let paid_calls = env::var("ALLOW_PAID_CALLS").is_ok_and(|v| v == "true");
         let cap: f64 = env::var("GLOBAL_DAILY_COST_CAP_USD").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         Ok(Self {
-            database_url: need("WORKER_DATABASE_URL")?,
+            database_url: with_password(&need("WORKER_DATABASE_URL")?, env::var("WORKER_DATABASE_PASSWORD").ok().as_deref())?,
             endpoints,
             token_key: decode_key(&need("TOKEN_KEY")?).ok_or("TOKEN_KEY must be 32 bytes in base64")?,
             google_client_id: if live { need("GOOGLE_CLIENT_ID")? } else { "fixture-client".into() },
@@ -85,6 +85,14 @@ impl Config {
             daily_cap_micros: (cap.clamp(0.0, 1_000_000.0) * 1_000_000.0) as i64,
         })
     }
+}
+
+/// The platform can inject the password apart from the address.
+fn with_password(address: &str, password: Option<&str>) -> Result<String, String> {
+    let Some(password) = password.filter(|p| !p.is_empty()) else { return Ok(address.into()) };
+    let mut url = url::Url::parse(address).map_err(|_| "WORKER_DATABASE_URL is not valid")?;
+    url.set_password(Some(password)).map_err(|()| "WORKER_DATABASE_URL cannot take a password")?;
+    Ok(url.into())
 }
 
 fn decode_key(text: &str) -> Option<[u8; 32]> {
