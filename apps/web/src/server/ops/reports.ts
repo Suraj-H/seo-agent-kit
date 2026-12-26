@@ -206,6 +206,19 @@ export const exportProject = (t: Tenant, project: string) =>
       if (rows.length > EXPORT_ROWS) truncated.push(table);
       tables[table] = rows.slice(0, EXPORT_ROWS).map((r) => r.row);
     }
+    // Some providers allow showing an answer here but not taking it out.
+    const locked = await many<{ id: string }>(
+      db,
+      `select o.id from app.observations o join app.runs r on r.id = o.run_id join app.provider_modes m on m.provider = o.provider and m.mode = o.mode
+       where o.project_id = $1 and r.transport = 'live' and not m.may_export`,
+      [project],
+    );
+    const isLocked = new Set(locked.map((o) => o.id));
+    const table = (name: string) => tables[name] as Record<string, unknown>[];
+    for (const o of table("observations")) if (isLocked.has(o.id as string)) o.answer = null;
+    for (const b of table("observation_brands")) if (isLocked.has(b.observation_id as string)) b.passage = null;
+    tables.observation_sources = table("observation_sources").filter((s) => !isLocked.has(s.observation_id as string));
     await audit(db, "project.export", project, project);
-    return { format: "project-export-1", project: name, exportedAt: new Date().toISOString(), truncated, tables };
+    const withheld = { reason: "The provider's terms do not allow export of answer text and sources.", observations: [...isLocked] };
+    return { format: "project-export-2", project: name, exportedAt: new Date().toISOString(), truncated, withheld, tables };
   });

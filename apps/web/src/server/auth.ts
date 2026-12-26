@@ -4,7 +4,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import { authOptions } from "./auth-options";
-import { pool, type User } from "./db";
+import { pool, transaction, type User } from "./db";
 import { env } from "./env";
 import { AppError } from "./errors";
 import { sendMail } from "./mail";
@@ -14,6 +14,15 @@ function create() {
   const options = authOptions(sendMail);
   return betterAuth({
     ...options,
+    user: {
+      deleteUser: {
+        enabled: true,
+        // Better Auth has its own deletion address, so the last-owner check must run here and not only in the form's action.
+        beforeDelete: async (user) => {
+          await transaction({ id: user.id, email: user.email }, null, (db) => db.query("select app.forget_member()"));
+        },
+      },
+    },
     database: pool("auth"),
     secret: BETTER_AUTH_SECRET,
     baseURL: BETTER_AUTH_URL,

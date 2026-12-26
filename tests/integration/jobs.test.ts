@@ -138,6 +138,17 @@ test("archived projects start no work, and deletion cancels the queue first", as
   assert.equal((await db.admin("select 1 from app.deletion_tombstones where project_id = $1", [x.project])).rowCount, 1);
 });
 
+test("restoring an archived project cannot pass the plan's project limit", async () => {
+  const ray = person("ray");
+  const x = await db.workspace(ray, "One");
+  const run = (sql: string, values: unknown[]) => db.as(ray, x.org, (c) => c.query(sql, values));
+  const create = () => run("insert into app.projects (organization_id, name, created_by) values ($1, 'More', 'x')", [x.org]);
+  await run("update app.projects set archived_at = now() where id = $1", [x.project]);
+  await create();
+  await create();
+  await assert.rejects(run("update app.projects set archived_at = null where id = $1", [x.project]), code("SAK06"));
+});
+
 test("a deleted project does not come back with an old backup", async () => {
   const lee = person("lee");
   const x = await db.workspace(lee, "Restored");
@@ -164,6 +175,142 @@ test("a connection is synced again after a week, once, and only while it is acti
   assert.equal(job.connection_id, due);
   await finish(job);
   assert.equal(await queue(), 0, "not again on the same day");
+});
+
+test("choosing another property stops the running sync and makes the new one due", async () => {
+  const kai = person("kai");
+  const x = await db.workspace(kai, "Property");
+  const { id } = (
+    await db.admin(
+      `insert into app.connections (organization_id, project_id, site_id, provider, scopes, google_subject, property, state, connected_by, last_synced_at, available_properties)
+       values ($1, $2, $3, 'gsc', '{}', 's', 'a', 'active', 'x', now() - interval '8 days', '[{"id": "a"}, {"id": "b"}]') returning id`,
+      [x.org, x.project, x.site],
+    )
+  ).rows[0];
+  const queue = () => db.pool("worker").query("select app.queue_due_syncs()");
+  const select = (to: string) => db.as(kai, x.org, (c) => c.query("select app.select_property($1, $2)", [id, to]));
+  await queue();
+  const old = (await claim()) as Claimed;
+  await select("a");
+  assert.equal((await status(old.id)).status, "running", "the same choice changes nothing");
+  await select("b");
+  await assert.rejects(finish(old), code("SAK04"));
+  assert.equal((await db.admin("select last_synced_at from app.connections where id = $1", [id])).rows[0].last_synced_at, null);
+  await queue();
+  await finish((await claim()) as Claimed);
+});
+
+test("an import whose check was cancelled is closed, so the file can be sent again", async () => {
+  const add = async (sha: string) =>
+    (
+      await db.admin(
+        `with i as (insert into app.imports (organization_id, project_id, site_id, source, label, property, search_type, grain, filters, time_zone, previous_start, previous_end, current_start, current_end, coverage, exported_on, source_revision, input_sha256, revision, created_by)
+           values ($1, $2, $3, 'gsc_csv', 'SYNTHETIC', 'p', 'web', 'page', '', 'UTC', '2026-10-05', '2026-11-01', '2026-11-02', '2026-11-29', 'partial', '2026-12-01', 'r', repeat($4, 64),
+             1 + (select count(*) from app.imports where site_id = $3), 'x') returning id)
+         insert into app.jobs (organization_id, project_id, kind, dedupe_key, payload, created_by, max_attempts)
+         select $1, $2, 'import', id::text, jsonb_build_object('importId', id), 'x', 1 from i returning id, payload->>'importId' import`,
+        [w.org, w.project, w.site, sha],
+      )
+    ).rows[0] as { id: string; import: string };
+  const state = async (id: string) => (await db.admin("select state from app.imports where id = $1", [id])).rows[0].state;
+  const cancelled = await add("a");
+  await db.as(owner, w.org, (c) => c.query("select app.control_job($1, 'cancel')", [cancelled.id]));
+  assert.equal(await state(cancelled.import), "failed");
+  const crashed = await add("a");
+  await claim();
+  await expire(crashed.id);
+  assert.equal(await claim(), undefined);
+  assert.equal(await state(crashed.import), "failed");
+});
+
+// Provider modes are approved here only inside this throwaway database. No request leaves: the test plays the worker.
+test("every paid request is counted once, on the day it is sent, and is free only when it was refused", async () => {
+  const pat = person("pat");
+  const x = await db.workspace(pat, "Paid");
+  await db.admin("insert into app.subscriptions values ($1, 'team', 'active', now())", [x.org]);
+  await db.admin(
+    "update app.provider_modes set state = 'approved', may_collect = true, may_store = true, may_analyse = true, may_display = true, max_cost_micros = 100, expires_on = current_date + 1 where provider = 'anthropic'",
+  );
+  const run = <T extends pg.QueryResultRow>(sql: string, values: unknown[]) => db.as(pat, x.org, (c) => c.query<T>(sql, values));
+  const prompt = (
+    await run<{ id: string }>(
+      "insert into app.prompts (organization_id, project_id, text, kind) values ($1, $2, 'Which plan?', 'neutral') returning id",
+      [x.org, x.project],
+    )
+  ).rows[0]!.id;
+  const brand = (
+    await run<{ id: string }>(
+      "insert into app.brands (organization_id, project_id, name, is_own) values ($1, $2, 'Acme', true) returning id",
+      [x.org, x.project],
+    )
+  ).rows[0]!.id;
+  const observe = async () => {
+    const targets = JSON.stringify([{ provider: "anthropic", mode: "messages_web_search", model: "m" }]);
+    await run("select app.schedule_run($1, 'live', null, 'en-IN', $2, $3, $4)", [x.project, [prompt], [brand], targets]);
+    const job = (await claim()) as Claimed & { payload: { observationId: string } };
+    return { job, key: job.payload.observationId };
+  };
+  const send = (job: Claimed, key: string, cap = 1000) => under(job, (c) => c.query("select app.mark_dispatched($1, $2)", [key, cap]));
+  const charge = async (key: string) =>
+    (await db.admin("select state, actual from app.usage_reservations where meter = 'provider_cost_micros' and key = $1", [key])).rows[0];
+  const end = (job: Claimed, outcome: string, error: string) =>
+    under(job, (c) => c.query("select app.finish_job($1, $2, 'why', 60)", [outcome, error]));
+
+  // The provider answered, saving failed, and the person cancels before the retry.
+  const lost = await observe();
+  await send(lost.job, lost.key);
+  await end(lost.job, "retry", "database");
+  await run("select app.control_job($1, 'cancel')", [lost.job.id]);
+  assert.equal((await charge(lost.key)).state, "uncertain");
+
+  const refused = await observe();
+  await send(refused.job, refused.key);
+  await end(refused.job, "failed", "provider_rejected");
+  assert.deepEqual(await charge(refused.key), { state: "released", actual: "0" });
+
+  // 100 is spent today. A request reserved on an earlier day still counts today when it is sent.
+  const late = await observe();
+  await db.admin(
+    "update app.usage_reservations set created_at = now() - interval '40 days', period = period - interval '1 month' where key = $1",
+    [late.key],
+  );
+  await assert.rejects(send(late.job, late.key, 199), code("SAK06"));
+  await send(late.job, late.key, 200);
+  const { rows } = await run<{ used: string }>("select used from app.my_usage() where meter = 'provider_cost_micros'", []);
+  assert.equal(rows[0]!.used, "200", "it moved to the month it was sent in");
+  await end(late.job, "needs_reconciliation", "uncertain_charge");
+
+  const importId = (
+    await db.admin(
+      `insert into app.imports (organization_id, project_id, site_id, source, label, property, search_type, grain, filters, time_zone, previous_start, previous_end, current_start, current_end, coverage, exported_on, source_revision, input_sha256, revision, created_by)
+       values ($1, $2, $3, 'gsc_csv', 'SYNTHETIC', 'p', 'web', 'page', '', 'UTC', '2026-10-05', '2026-11-01', '2026-11-02', '2026-11-29', 'partial', '2026-12-01', 'r', repeat('0', 64), 1, 'x') returning id`,
+      [x.org, x.project, x.site],
+    )
+  ).rows[0].id;
+  const recommendation = (
+    await db.admin(
+      "insert into app.recommendations (organization_id, project_id, site_id, import_id, page, rule, rule_version, facts, sources_missing) values ($1, $2, $3, $4, 'p', 'r', '1', '{}', '{}') returning id",
+      [x.org, x.project, x.site, importId],
+    )
+  ).rows[0].id;
+  const word = async () => {
+    await run("select app.request_explanation($1, 'live')", [recommendation]);
+    return (await claim()) as Claimed;
+  };
+  const spend = (job: Claimed, cap: number) => under(job, (c) => c.query("select app.dispatch_spend($1, $2)", [job.id, cap]));
+  const first = await word();
+  await assert.rejects(spend(first, 0), code("SAK06"), "a zero limit stops model wording too");
+  await end(first, "failed", "cost_limit");
+  assert.equal((await charge(first.id)).state, "released");
+  for (const total of [300, 400]) {
+    const job = await word();
+    await spend(job, total);
+    await under(job, async (c) => {
+      await c.query("select app.settle_usage('provider_cost_micros', $1, 'settled', null)", [job.id]);
+      await c.query("select app.finish_job('succeeded')");
+    });
+    assert.deepEqual(await charge(job.id), { state: "settled", actual: "100" }, "a repeated request is a new charge");
+  }
 });
 
 test("only one of two parallel requests gets the last unit of a limit", async () => {

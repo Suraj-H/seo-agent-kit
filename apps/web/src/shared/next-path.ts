@@ -3,7 +3,8 @@ export function nextPath(value: string | string[] | undefined): string {
   if (typeof value !== "string" || !value.startsWith("/")) return "/";
   try {
     const url = new URL(value, "https://internal.invalid");
-    return url.origin === "https://internal.invalid" ? url.pathname + url.search : "/";
+    // "/.//other.example" stays on this origin here, but its cleaned path starts with "//" and would leave the site.
+    return url.origin === "https://internal.invalid" && !url.pathname.startsWith("//") ? url.pathname + url.search : "/";
   } catch {
     return "/";
   }

@@ -13,7 +13,8 @@ new DeployIdentityStack(app, "SakDeployIdentity", {
   workspace: value("bitbucketWorkspace", "example-workspace"),
   workspaceId: value("bitbucketWorkspaceId", "00000000-0000-0000-0000-000000000000"),
   repositoryId: value("bitbucketRepositoryId", "00000000-0000-0000-0000-000000000000"),
-  environmentId: value("bitbucketDevEnvironmentId", "00000000-0000-0000-0000-000000000000"),
+  imagesEnvironmentId: value("bitbucketImagesEnvironmentId", "00000000-0000-0000-0000-000000000001"),
+  deployEnvironmentId: value("bitbucketDevEnvironmentId", "00000000-0000-0000-0000-000000000002"),
 });
 new DevStack(app, "SakDev", {
   env,

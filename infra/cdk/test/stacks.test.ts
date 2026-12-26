@@ -18,7 +18,14 @@ const dev = Template.fromStack(
   }),
 );
 const identity = Template.fromStack(
-  new DeployIdentityStack(new App(), "Identity", { env, workspace: "w", workspaceId: "wid", repositoryId: "rid", environmentId: "eid" }),
+  new DeployIdentityStack(new App(), "Identity", {
+    env,
+    workspace: "w",
+    workspaceId: "wid",
+    repositoryId: "rid",
+    imagesEnvironmentId: "img",
+    deployEnvironmentId: "dep",
+  }),
 );
 type Rule = { CidrIp?: string; CidrIpv6?: string; FromPort?: number };
 type Resource = { Type: string; Properties: Record<string, unknown> };
@@ -88,9 +95,12 @@ test("buckets are private and no policy allows everything", () => {
     }
 });
 
-test("Bitbucket can take a role only from this repository's dev environment", () => {
-  const roles = Object.values(identity.findResources("AWS::IAM::Role")) as Resource[];
+test("Bitbucket can take a role only from its own environment of this repository", () => {
+  const roles = Object.entries(identity.findResources("AWS::IAM::Role")) as [string, Resource][];
   assert.equal(roles.length, 2);
-  for (const r of roles) assert.match(JSON.stringify(r.Properties.AssumeRolePolicyDocument), /\{rid\}:\{eid\}:\*/);
+  for (const [name, r] of roles) {
+    const trusted = JSON.stringify(r.Properties.AssumeRolePolicyDocument).match(/\{rid\}:\{\w+\}:\*/g);
+    assert.deepEqual(trusted, [name.startsWith("PushImages") ? "{rid}:{img}:*" : "{rid}:{dep}:*"]);
+  }
   identity.resourceCountIs("AWS::IAM::AccessKey", 0);
 });

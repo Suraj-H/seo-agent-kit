@@ -1,5 +1,5 @@
 /** Rules that turn recorded facts into a suggested next step. Pure, so every threshold is tested. */
-export const RULE_VERSION = "recommend-1";
+export const RULE_VERSION = "recommend-2";
 
 export type Facts = Record<string, number>;
 export type RuleName = "fewer_clicks_per_view" | "fewer_views" | "both_fell" | "unmatched_page" | "check_data" | "answer_gap";
@@ -36,10 +36,12 @@ export function recommend(input: Input): { rule: RuleName; facts: Facts } | null
   facts.clicksLost = loss;
   if (missingAnswers) return { rule: "answer_gap", facts: { ...facts, missingAnswers } };
   const views = previous.impressions ? current.impressions / previous.impressions : 1;
-  const rate =
-    current.impressions && previous.impressions ? current.clicks / current.impressions / (previous.clicks / previous.impressions) : 0;
-  const [fewerViews, lowerRate] = [views < 1 - SHIFT, rate < 1 - SHIFT];
-  return { rule: fewerViews && lowerRate ? "both_fell" : fewerViews ? "fewer_views" : "fewer_clicks_per_view", facts };
+  // Without views there is no click rate, so nothing can be said about it.
+  if (!current.impressions || !previous.impressions) return { rule: "fewer_views", facts };
+  const rate = current.clicks / current.impressions / (previous.clicks / previous.impressions);
+  if (views < 1 - SHIFT && rate < 1 - SHIFT) return { rule: "both_fell", facts };
+  // Clicks are views times rate, so the one that fell further explains more of the loss.
+  return { rule: views < rate ? "fewer_views" : "fewer_clicks_per_view", facts };
 }
 
 /** Standard wording. Numbers appear only as references to recorded facts. */

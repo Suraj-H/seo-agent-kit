@@ -1,5 +1,5 @@
 # Pull requests and branches only run checks. They have no AWS role and no secrets.
-# The dev deployment is a manual step and needs an approved "dev" deployment environment in Bitbucket.
+# Images are pushed from the "dev-images" environment. Limit it to the main branch and to admins in Bitbucket.
 image: rust:1.99.1-bookworm
 
 definitions:
@@ -21,7 +21,7 @@ definitions:
           - su ci -c "export PATH=$PATH CARGO_HOME=/usr/local/cargo RUSTUP_HOME=$RUSTUP_HOME && pnpm local:up && pnpm check && pnpm build && pnpm infra:synth && pnpm local:down"
     - step: &images
         name: Build and push images
-        deployment: dev
+        deployment: dev-images
         oidc: true
         size: 2x
         image: amazon/aws-cli:2.31.0

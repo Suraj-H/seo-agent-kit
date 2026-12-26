@@ -313,7 +313,8 @@ export default async function Page({
                 {o.measured && (
                   <p>
                     Follow-up window: {o.measured.current ? `${number(o.measured.current.clicks)} clicks` : "unknown"}. Window before the
-                    edit: {o.before?.current ? `${number(o.before.current.clicks)} clicks` : "unknown"}.
+                    edit: {o.measured.previous ? `${number(o.measured.previous.clicks)} clicks` : "unknown"}. Both are from the follow-up
+                    import.
                   </p>
                 )}
                 <p>{o.limitations}</p>

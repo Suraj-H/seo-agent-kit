@@ -17,6 +17,11 @@ test("the rule separates fewer views from a lower click rate", () => {
   assert.equal(recommend(page([100, 1000], [70, 700]))?.rule, "fewer_views");
   assert.equal(recommend(page([100, 1000], [30, 600]))?.rule, "both_fell");
 });
+test("the rule never states a change that the counts contradict", () => {
+  assert.equal(recommend(page([100, 1000], [95, 950]))?.rule, "fewer_views", "the click rate did not move");
+  assert.equal(recommend(page([100, 1000], [95, 1000]))?.rule, "fewer_clicks_per_view");
+  assert.equal(recommend(page([100, 1000], [0, 0]))?.rule, "fewer_views", "no views means no click rate");
+});
 test("no decline gives no suggestion, and unknown data gives a check instead of a loss", () => {
   assert.equal(recommend({ ...page([70, 1000], [100, 1000]), status: "No decline" }), null);
   assert.equal(
@@ -34,7 +39,16 @@ test("every template takes its numbers only from recorded facts", () => {
   assert.equal(fill("{{a}} and {{b}}", { a: 1200 }), "1,200 and unknown");
 });
 test("a sign-in link cannot send a person to another site", () => {
-  for (const bad of ["//evil.example", "https://evil.example", "/\\evil.example", "javascript:alert(1)", undefined, ["/a"]])
+  for (const bad of [
+    "//evil.example",
+    "https://evil.example",
+    "/\\evil.example",
+    "javascript:alert(1)",
+    "/.//evil.example",
+    "/x/..//evil.example",
+    undefined,
+    ["/a"],
+  ])
     assert.equal(nextPath(bad), "/", String(bad));
   assert.equal(nextPath("/invite/abc?x=1"), "/invite/abc?x=1");
 });

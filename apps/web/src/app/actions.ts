@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { act, text } from "@/server/act";
 import { actionUser, auth, requireFresh } from "@/server/auth";
-import { type Tenant, transaction } from "@/server/db";
+import type { Tenant } from "@/server/db";
 import { env } from "@/server/env";
 import { AppError } from "@/server/errors";
 import { sendMail } from "@/server/mail";
@@ -74,7 +74,6 @@ export async function deleteAccount(_: S, data: FormData) {
       .catch(() => {
         throw new AppError("forbidden", "The password is not correct.");
       });
-    await transaction(user, null, (db) => db.query("select app.forget_member()"));
     await auth().api.deleteUser({ body: { password: text(data, "password") }, headers: await headers() });
     redirect("/sign-in");
   });

@@ -47,4 +47,12 @@ impl fmt::Display for JobError {
     }
 }
 
+/// A paid request that would pass the platform's daily limit or the plan's monthly limit is not sent.
+pub fn over_limit(error: sqlx::Error) -> JobError {
+    match error.as_database_error().and_then(|e| e.code()).as_deref() {
+        Some("SAK06") => JobError::permanent("cost_limit", "The limit for paid calls is reached. Nothing was sent."),
+        _ => error.into(),
+    }
+}
+
 pub type JobResult<T = ()> = Result<T, JobError>;

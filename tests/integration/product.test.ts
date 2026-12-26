@@ -496,6 +496,55 @@ test("a saved report stays the same after new data arrives", async () => {
   for (const secret of ["sealed", w.owner.id, "fixture-refresh"]) assert.ok(!exported.includes(secret), secret);
 });
 
+test("an outcome compares two windows of the follow-up import, and needs both", async () => {
+  const later = JSON.stringify({
+    ...JSON.parse(periods),
+    previous: ["2026-11-23", "2026-11-29"],
+    current: ["2026-12-07", "2026-12-13"],
+    exported: "2026-12-17",
+  });
+  const saved = await db.admin(
+    "select p.id, r.import_id from app.publications p join app.reviews r on r.id = p.review_id where p.project_id = $1 and r.page = $2",
+    [w.project, guide],
+  );
+  const outcome = (followUpImportId: string) =>
+    ops.reviews.recordOutcome(t, w.project, {
+      requestKey: key(),
+      publicationId: saved.rows[0].id,
+      followUpImportId,
+      result: "declined",
+      limitations: "One week only.",
+    });
+  const partial = await upload(later, pages.replace(/^previous,overall,https:\/\/example\.org\/guide,.*\n/m, ""));
+  assert.equal(partial.end?.status, "succeeded");
+  await assert.rejects(outcome(partial.id), kind("invalid"), "a missing window cannot show a direction");
+  const full = await upload(later, pages.replace("guide,100,1000", "guide,20,200").replace("guide,70,1000", "guide,15,200"));
+  await outcome(full.id);
+  const { outcomes } = await ops.reviews.getPageReview(t, w.project, saved.rows[0].import_id, guide);
+  assert.deepEqual([outcomes[0]!.measured?.previous?.clicks, outcomes[0]!.measured?.current?.clicks], [20, 15]);
+});
+
+test("answers that may not be exported stay out, and old answer text is removed everywhere", async () => {
+  const project = async () => (await ops.reports.exportProject(t, w.project)) as unknown as Exported;
+  type Exported = { withheld: { observations: string[] }; tables: Record<string, Record<string, unknown>[]> };
+  const text = (e: Exported) => ({
+    answers: e.tables.observations!.filter((o) => o.answer).length,
+    passages: e.tables.observation_brands!.filter((b) => b.passage).length,
+    sources: e.tables.observation_sources!.length,
+  });
+  const open = await project();
+  assert.ok(Object.values(text(open)).every((n) => n > 0));
+  assert.deepEqual(open.withheld.observations, []);
+  await db.admin("update app.runs set transport = 'live', fixture_set = null where project_id = $1", [w.project]);
+  const closed = await project();
+  assert.deepEqual(text(closed), { answers: 0, passages: 0, sources: 0 });
+  assert.equal(closed.withheld.observations.length, closed.tables.observations!.length);
+  await db.admin("update app.observations set observed_at = now() - interval '181 days' where project_id = $1", [w.project]);
+  await db.pool("worker").query("select app.apply_retention()");
+  const left = await db.admin("select 1 from app.observation_brands where project_id = $1 and passage is not null", [w.project]);
+  assert.equal(left.rowCount, 0);
+});
+
 test("deleting a project removes its data and its files", async () => {
   await assert.rejects(ops.ws.deleteProject(t, w.project, "wrong"), kind("invalid"));
   await ops.ws.deleteProject(t, w.project, "Main");

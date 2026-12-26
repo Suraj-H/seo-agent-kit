@@ -1,6 +1,6 @@
 //! Optional model wording for a recommendation. The template text stays unless every check passes.
 use crate::config::Config;
-use crate::error::{JobError, JobResult};
+use crate::error::{JobError, JobResult, over_limit};
 use crate::http::{self, Reply};
 use crate::lease::Job;
 use crate::providers;
@@ -38,6 +38,12 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
     let request = providers::anthropic_request(client, &config.endpoints.anthropic, &key)
         .header("x-fixture-set", "explanation")
         .json(&json!({"model": MODEL, "max_tokens": 400, "messages": [{"role": "user", "content": prompt}]}));
+    if live {
+        let mut tx = job.begin(pool).await?;
+        let sent = sqlx::query("select app.dispatch_spend($1, $2)").bind(job.id.to_string()).bind(config.daily_cap_micros).execute(&mut *tx).await;
+        sent.map_err(over_limit)?;
+        tx.commit().await?;
+    }
     let body = match http::send(request).await {
         Reply::Json(status, body) if status.is_success() => body,
         Reply::Json(status, _) if status.is_client_error() => {
@@ -49,7 +55,7 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
     let checked = providers::parse("anthropic", &body).and_then(|answer| check(&answer.text, &facts));
     let mut tx = job.begin(pool).await?;
     if live {
-        sqlx::query("select app.settle_usage('provider_cost_micros', $1, 'settled', null)").bind(id.map(|i| i.to_string())).execute(&mut *tx).await?;
+        sqlx::query("select app.settle_usage('provider_cost_micros', $1, 'settled', null)").bind(job.id.to_string()).execute(&mut *tx).await?;
     }
     match checked {
         Ok(text) => {

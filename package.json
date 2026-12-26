@@ -17,7 +17,7 @@
     "check:types": "tsc -p . && pnpm --filter @sak/web typecheck",
     "check:rust": "cargo clippy --locked --all-targets -- -D warnings && cargo test --locked",
     "check:unit": "tsx --conditions=react-server --test tests/unit/*.test.ts",
-    "check:integration": "cargo build --locked && tsx --conditions=react-server --test tests/integration/*.test.ts",
+    "check:integration": "cargo build --locked && tsx --conditions=react-server --test --test-force-exit tests/integration/*.test.ts",
     "check": "pnpm check:format && pnpm check:types && pnpm check:rust && pnpm check:unit && pnpm check:integration",
     "build": "pnpm --filter @sak/web build && cargo build --locked --release",
     "test:e2e": "tsx scripts/e2e.ts",

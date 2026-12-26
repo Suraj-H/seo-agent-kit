@@ -302,4 +302,28 @@ test("a password reset ends other sessions, and the old link stops working", asy
   other.once("dialog", (d) => d.accept());
   await other.getByRole("button", { name: "Delete project" }).click();
   await expect(other.getByText("No projects yet")).toBeVisible();
+
+  // Better Auth's own address must refuse the only owner too, not just the form.
+  const headers = { origin: "http://localhost:3100" };
+  const direct = await other.request.post("/api/auth/delete-user", { data: {}, headers });
+  expect(direct.ok()).toBe(false);
+  await other.reload();
+  await expect(other.getByText("No projects yet")).toBeVisible();
+});
+
+test("a person without an organisation can delete the account, and it is gone", async ({ browser }) => {
+  const person = await fresh(browser);
+  const email = "leaver@example.test";
+  await register(person, email);
+  await person.goto(await link(email, /http\S+verify-email\S+/));
+  await person.goto("/sign-in");
+  await signIn(person, email);
+  await person.goto("/account");
+  await person.getByLabel("Your email address").fill(email);
+  await person.getByLabel("Your password").fill(password);
+  person.once("dialog", (d) => d.accept());
+  await person.getByRole("button", { name: "Delete account" }).click();
+  await expect(person).toHaveURL(/sign-in/);
+  await person.goto("/account");
+  await expect(person).toHaveURL(/sign-in/);
 });

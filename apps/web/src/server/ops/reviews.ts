@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { audit, many, one, type Tenant, tenant } from "../db";
+import { audit, type Db, many, one, type Tenant, tenant } from "../db";
 import { AppError } from "../errors";
 import { once } from "../request-key";
 import { findImport, type ImportRow, type PageRow, pageEvidence, pageRow } from "./imports";
@@ -101,7 +101,6 @@ export type Outcome = {
   limitations: string;
   recorded_at: Date;
   follow_up_import_id: string | null;
-  before: PageRow | null;
   measured: PageRow | null;
 };
 
@@ -165,6 +164,13 @@ export const saveReview = async (t: Tenant, project: string, raw: unknown) => {
   );
 };
 
+/** Both windows come from one import, so they have the same length, property and filters. */
+async function measure(db: Db, importId: string | null, page: string): Promise<PageRow | null> {
+  if (!importId) return null;
+  const rows = await many<Parameters<typeof pageRow>[0]>(db, "select * from app.compare_pages($1) where page = $2", [importId, page]);
+  return rows[0] ? pageRow(rows[0]) : null;
+}
+
 export const getPageReview = (t: Tenant, project: string, importId: string, page: string) =>
   tenant(t, async (db) => {
     const source = await findImport(db, project, importId);
@@ -187,18 +193,13 @@ export const getPageReview = (t: Tenant, project: string, importId: string, page
           [review.id],
         )
       : [];
-    const saved = await many<Omit<Outcome, "before" | "measured">>(
+    const saved = await many<Omit<Outcome, "measured">>(
       db,
       "select id, publication_id, result, limitations, recorded_at, follow_up_import_id from app.outcomes where publication_id = any($1) order by id desc",
       [publications.map((p) => p.id)],
     );
-    const measure = async (id: string | null) => {
-      if (!id) return null;
-      const rows = await many<Parameters<typeof pageRow>[0]>(db, "select * from app.compare_pages($1) where page = $2", [id, page]);
-      return rows[0] ? pageRow(rows[0]) : null;
-    };
     const outcomes: Outcome[] = [];
-    for (const o of saved) outcomes.push({ ...o, before: evidence.row, measured: await measure(o.follow_up_import_id) });
+    for (const o of saved) outcomes.push({ ...o, measured: await measure(db, o.follow_up_import_id, page) });
     const snapshots = await many<{ id: string; version: number; captured_on: string; rendering: string; extracted_text: string | null }>(
       db,
       "select id, version, captured_on, rendering, extracted_text from app.snapshots where project_id = $1 and page = $2 order by version desc limit 5",
@@ -262,6 +263,16 @@ export const recordOutcome = async (t: Tenant, project: string, raw: unknown) =>
        select organization_id, project_id, site_id, id, $2, $3, $4, $5 from app.publications where id = $1 and project_id = $6 returning id`,
         [v.publicationId, v.followUpImportId, v.result, v.limitations, t.user.id, project],
       );
+      if (v.result !== "insufficient_evidence") {
+        const { page } = await one<{ page: string }>(
+          db,
+          "select r.page from app.reviews r join app.publications p on p.review_id = r.id where p.id = $1",
+          [v.publicationId],
+        );
+        const measured = await measure(db, v.followUpImportId, page);
+        if (!measured?.previous || !measured.current)
+          throw new AppError("invalid", "The follow-up import has no rows for this page in both windows. Select “Insufficient evidence”.");
+      }
       await audit(db, "outcome.record", id, project, { result: v.result });
       return { id };
     }),

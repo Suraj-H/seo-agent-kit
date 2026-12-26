@@ -4,7 +4,13 @@ import * as iam from "aws-cdk-lib/aws-iam";
 import type { Construct } from "constructs";
 
 export const repositories = { web: "sak/web", worker: "sak/worker", migrate: "sak/migrate" } as const;
-type Props = StackProps & { workspace: string; workspaceId: string; repositoryId: string; environmentId: string };
+type Props = StackProps & {
+  workspace: string;
+  workspaceId: string;
+  repositoryId: string;
+  imagesEnvironmentId: string;
+  deployEnvironmentId: string;
+};
 
 /** Image repositories, and two short-lived Bitbucket roles: one may push images, one may deploy dev. No access keys. */
 export class DeployIdentityStack extends Stack {
@@ -21,10 +27,17 @@ export class DeployIdentityStack extends Stack {
         StringEquals: { [`${issuer}:aud`]: `ari:cloud:bitbucket::workspace/${props.workspaceId}` },
         StringLike: { [`${issuer}:sub`]: subject },
       });
-    // A step without a deployment environment has a different subject, so a pull request cannot take either role.
-    const subject = `{${props.repositoryId}}:{${props.environmentId}}:*`;
-    const push = new iam.Role(this, "PushImages", { assumedBy: trust(subject), maxSessionDuration: Duration.hours(1) });
-    const deploy = new iam.Role(this, "DeployDev", { assumedBy: trust(subject), maxSessionDuration: Duration.hours(1) });
+    // Each role trusts one Bitbucket environment, so the image step cannot deploy. A step can name any environment that its
+    // branch may use, so both environments must be limited to the main branch and to admins. See docs/operations.md.
+    const subject = (environment: string) => `{${props.repositoryId}}:{${environment}}:*`;
+    const push = new iam.Role(this, "PushImages", {
+      assumedBy: trust(subject(props.imagesEnvironmentId)),
+      maxSessionDuration: Duration.hours(1),
+    });
+    const deploy = new iam.Role(this, "DeployDev", {
+      assumedBy: trust(subject(props.deployEnvironmentId)),
+      maxSessionDuration: Duration.hours(1),
+    });
     for (const [name, repositoryName] of Object.entries(repositories)) {
       const repository = new ecr.Repository(this, `Repository${name}`, {
         repositoryName,

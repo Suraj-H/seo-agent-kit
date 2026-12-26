@@ -22,7 +22,7 @@ The NAT gateway is the largest item. It costs the same when nobody uses dev.
 ## First dev deployment
 
 1. Agree the account, cost, host name, certificate and end date.
-2. In Bitbucket, create the `dev` deployment environment with approval. Deploy `SakDeployIdentity` with the real workspace, repository and environment ids.
+2. In Bitbucket, create two deployment environments, `dev-images` and `dev`. Limit both to the `main` branch and to admins. Without this limit, anyone who can push a branch can take the roles. Then deploy `SakDeployIdentity` with the real workspace, repository and environment ids.
 3. Build the images with the `build-dev-images` pipeline. Note the three digests.
 4. Run `cdk diff` with every `-c` value from `infra/cdk/app.ts`. Read replacements, permissions and network rules. Then deploy `SakDev`.
 5. Fill `WebKeys` and `WorkerKeys` in Secrets Manager. Use `openssl rand -base64 32` for each key. `TOKEN_KEY` must be the same in both.

@@ -1,7 +1,7 @@
 //! Sends one prompt to one provider and records what came back.
 use crate::brands::{self, Brand};
 use crate::config::Config;
-use crate::error::{JobError, JobResult};
+use crate::error::{JobError, JobResult, over_limit};
 use crate::http::{self, Reply};
 use crate::lease::Job;
 use crate::providers::{self, Answer, Ask, Search};
@@ -67,12 +67,8 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
     }
 
     let mut tx = job.begin(pool).await?;
-    sqlx::query("select app.mark_dispatched($1, $2)").bind(o.id).bind(live.then_some(config.daily_cap_micros)).execute(&mut *tx).await.map_err(|error| {
-        match error.as_database_error().and_then(|e| e.code()).as_deref() {
-            Some("SAK06") => JobError::permanent("daily_limit", "The platform's daily limit for paid calls is reached."),
-            _ => error.into(),
-        }
-    })?;
+    let sent = sqlx::query("select app.mark_dispatched($1, $2)").bind(o.id).bind(live.then_some(config.daily_cap_micros)).execute(&mut *tx).await;
+    sent.map_err(over_limit)?;
     tx.commit().await?;
 
     let body = match http::send(request).await {
@@ -168,9 +164,13 @@ async fn save(pool: &PgPool, job: &Job, o: &Observation, live: bool, answer: Ans
             .bind(&o.brand_ids)
             .fetch_all(&mut *tx)
             .await?;
-        for (brand_id, name, aliases, not_this, domains) in rows {
-            let brand = Brand { names: std::iter::once(name).chain(aliases).collect(), not_this, domains };
-            let presence = brands::find(&answer.text, &answer.sources, &brand);
+        let tracked: Vec<(Uuid, Brand)> = rows
+            .into_iter()
+            .map(|(id, name, aliases, not_this, domains)| (id, Brand { names: std::iter::once(name).chain(aliases).collect(), not_this, domains }))
+            .collect();
+        for (brand_id, brand) in &tracked {
+            let others: Vec<&Brand> = tracked.iter().filter(|(id, _)| id != brand_id).map(|(_, other)| other).collect();
+            let presence = brands::find(&answer.text, &answer.sources, brand, &others);
             sqlx::query(
                 "insert into app.observation_brands (organization_id, project_id, observation_id, brand_id, mentioned, recommended, cited, passage)
                  values ($1, $2, $3, $4, $5, $6, $7, $8)",

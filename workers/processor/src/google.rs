@@ -161,6 +161,16 @@ struct Batch {
     notes: Vec<String>,
 }
 
+impl Batch {
+    /// Google may return equal rows in any order. A fixed order gives the same data the same digest.
+    fn sort(&mut self) {
+        self.pages.sort_by(|a, b| (a.period, a.scope, &a.page).cmp(&(b.period, b.scope, &b.page)));
+        self.queries.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+        self.totals.sort_unstable();
+        self.sessions.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    }
+}
+
 fn whole(value: &Value) -> JobResult<i64> {
     let number = value.as_f64().or_else(|| value.as_str().and_then(|s| s.parse().ok()));
     match number {
@@ -311,7 +321,8 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
     Ok(batch)
 }
 
-async fn store(config: &Config, pool: &PgPool, job: &Job, connection: &Connection, property: &str, batch: Batch) -> JobResult {
+async fn store(config: &Config, pool: &PgPool, job: &Job, connection: &Connection, property: &str, mut batch: Batch) -> JobResult {
+    batch.sort();
     let Some(windows) = &batch.windows else {
         return Err(JobError::permanent("bad_job", "The sync has no dates."));
     };
@@ -432,6 +443,17 @@ mod tests {
         assert_eq!(w.current, ("2026-11-02".parse().unwrap(), "2026-11-29".parse().unwrap()));
         assert_eq!(w.previous, ("2026-10-05".parse().unwrap(), "2026-11-01".parse().unwrap()));
         assert_eq!(w.previous.0.weekday(), w.current.0.weekday());
+    }
+
+    #[test]
+    fn rows_in_another_order_are_the_same_data() {
+        let row = |page: &str| PageFact { period: "current", scope: "overall", page: page.into(), clicks: 5, impressions: 9, position: None, source_row: 1 };
+        let pages = |names: [&str; 2]| {
+            let mut batch = Batch { pages: names.map(row).into(), ..Batch::default() };
+            batch.sort();
+            batch.pages.into_iter().map(|p| p.page).collect::<Vec<_>>()
+        };
+        assert_eq!(pages(["a", "b"]), pages(["b", "a"]));
     }
 
     #[test]

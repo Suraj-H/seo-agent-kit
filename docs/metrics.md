@@ -15,4 +15,4 @@
 
 An answer is usable when the provider finished, the web search ran where the mode needs one, and the text is not empty. Failed, unclear and left-out answers are shown but never counted as "not mentioned".
 
-Recommendation wording is matched with fixed phrases (`brand-rules-1`). When no phrase matches, the result is unknown. These rules are English only and have not been checked against human labels.
+Recommendation wording is matched with fixed phrases (`brand-rules-2`). When no phrase matches, or the sentence compares brands ("over", "instead of", "rather than") or names more than one tracked brand, the result is unknown. These rules are English only and have not been checked against human labels.
