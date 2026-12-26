@@ -34,6 +34,7 @@ export function authOptions(sendMail: (mail: AuthMail) => Promise<void>) {
       cookieCache: { enabled: false },
     },
     rateLimit: { enabled: true, storage: "database", window: 60, max: 100 },
+    user: { deleteUser: { enabled: true } },
     telemetry: { enabled: false },
   } satisfies BetterAuthOptions;
 }
