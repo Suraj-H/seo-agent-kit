@@ -8,15 +8,19 @@ import { DeployIdentityStack } from "../lib/identity";
 // Each stack gets its own app, because reading a template closes that app for changes.
 const env = { account: "111111111111", region: "ap-south-1" };
 const d = (c: string) => `sha256:${c.repeat(64)}`;
-const dev = Template.fromStack(
-  new DevStack(new App(), "Dev", {
-    env,
-    host: "dev.example.com",
-    certificateArn: "arn:aws:acm:ap-south-1:111111111111:certificate/x",
-    alarmEmail: "a@example.com",
-    images: { web: d("a"), worker: d("b"), migrate: d("c") },
-  }),
-);
+const stack = (startServices: boolean) =>
+  Template.fromStack(
+    new DevStack(new App(), "Dev", {
+      env,
+      startServices,
+      monthlyBudgetUsd: 130,
+      host: "dev.example.com",
+      certificateArn: "arn:aws:acm:ap-south-1:111111111111:certificate/x",
+      alarmEmail: "a@example.com",
+      images: { web: d("a"), worker: d("b"), migrate: d("c") },
+    }),
+  );
+const dev = stack(true);
 const identity = Template.fromStack(
   new DeployIdentityStack(new App(), "Identity", {
     env,
@@ -24,7 +28,6 @@ const identity = Template.fromStack(
     workspaceId: "wid",
     repositoryId: "rid",
     imagesEnvironmentId: "img",
-    deployEnvironmentId: "dep",
   }),
 );
 type Rule = { CidrIp?: string; CidrIpv6?: string; FromPort?: number };
@@ -95,12 +98,31 @@ test("buckets are private and no policy allows everything", () => {
     }
 });
 
-test("Bitbucket can take a role only from its own environment of this repository", () => {
-  const roles = Object.entries(identity.findResources("AWS::IAM::Role")) as [string, Resource][];
-  assert.equal(roles.length, 2);
-  for (const [name, r] of roles) {
-    const trusted = JSON.stringify(r.Properties.AssumeRolePolicyDocument).match(/\{rid\}:\{\w+\}:\*/g);
-    assert.deepEqual(trusted, [name.startsWith("PushImages") ? "{rid}:{img}:*" : "{rid}:{dep}:*"]);
-  }
+test("Bitbucket can take one role, only from the image environment, and it can only push images", () => {
+  const roles = Object.values(identity.findResources("AWS::IAM::Role")) as Resource[];
+  assert.equal(roles.length, 1);
+  assert.deepEqual(JSON.stringify(roles[0]!.Properties.AssumeRolePolicyDocument).match(/\{rid\}:\{\w+\}:\*/g), ["{rid}:{img}:*"]);
+  assert.doesNotMatch(JSON.stringify(identity.findResources("AWS::IAM::Policy")), /sts:AssumeRole/);
   identity.resourceCountIs("AWS::IAM::AccessKey", 0);
+});
+
+test("the first deployment starts no service, because its secrets and tables do not exist yet", () => {
+  const counts = (t: Template) => (Object.values(t.findResources("AWS::ECS::Service")) as Resource[]).map((s) => s.Properties.DesiredCount);
+  assert.deepEqual(
+    [counts(stack(false)), counts(dev)],
+    [
+      [0, 0],
+      [1, 1],
+    ],
+  );
+});
+
+test("a web outage with no running task still raises an alarm", () => {
+  dev.hasResourceProperties("AWS::CloudWatch::Alarm", {
+    MetricName: "HealthyHostCount",
+    ComparisonOperator: "LessThanThreshold",
+    TreatMissingData: "breaching",
+  });
+  dev.resourceCountIs("AWS::RDS::EventSubscription", 1);
+  dev.resourceCountIs("AWS::Budgets::Budget", 1);
 });

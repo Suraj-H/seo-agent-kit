@@ -30,6 +30,7 @@ export type Run = {
 export type Metric = {
   provider: string;
   mode: string;
+  kind: Prompt["kind"];
   brand_id: string;
   scheduled: number;
   eligible: number;
@@ -41,6 +42,7 @@ export type Metric = {
   recommendations: number;
   recommendation_known: number;
   citations: number;
+  citation_known: number;
 };
 export type Observation = {
   id: string;
@@ -48,6 +50,7 @@ export type Observation = {
   mode: string;
   prompt_id: string;
   prompt: string;
+  prompt_kind: Prompt["kind"];
   requested_model: string;
   actual_model: string | null;
   status: string;
@@ -59,7 +62,7 @@ export type Observation = {
   observed_at: Date | null;
   extraction_version: string | null;
   sources: { url: string; title: string | null; domain: string; kind: "retrieved" | "cited" }[];
-  brands: { brand_id: string; mentioned: boolean; recommended: boolean | null; cited: boolean; passage: string | null }[];
+  brands: { brand_id: string; mentioned: boolean; recommended: boolean | null; cited: boolean | null; passage: string | null }[];
 };
 
 /** Models are fixed here so that two runs stay comparable. The provider's actual model is recorded too. */
@@ -208,10 +211,10 @@ export const getRun = (t: Tenant, project: string, id: string) =>
         "select id, name, aliases, not_this, domains, is_own from app.brands where id = any($1) order by is_own desc, name",
         [run.brand_ids],
       ),
-      metrics: await many<Metric>(db, "select * from app.run_metrics($1) order by provider, mode, brand_id", [id]),
+      metrics: await many<Metric>(db, "select * from app.run_metrics($1) order by provider, mode, kind desc, brand_id", [id]),
       observations: await many<Observation>(
         db,
-        `select o.id, o.provider, o.mode, o.prompt_id, p.text prompt, o.requested_model, o.actual_model, o.status, o.search_status, o.eligible, o.exclusion, o.answer,
+        `select o.id, o.provider, o.mode, o.prompt_id, p.text prompt, p.kind prompt_kind, o.requested_model, o.actual_model, o.status, o.search_status, o.eligible, o.exclusion, o.answer,
         o.cost_micros, o.observed_at, o.extraction_version,
         coalesce((select jsonb_agg(jsonb_build_object('url', s.url, 'title', s.title, 'domain', s.domain, 'kind', s.kind) order by s.position) from app.observation_sources s where s.observation_id = o.id), '[]') sources,
         coalesce((select jsonb_agg(jsonb_build_object('brand_id', b.brand_id, 'mentioned', b.mentioned, 'recommended', b.recommended, 'cited', b.cited, 'passage', b.passage)) from app.observation_brands b where b.observation_id = o.id), '[]') brands
@@ -227,7 +230,8 @@ export type Trend = { key: string; provider: string; mode: string; brand: string
 
 /**
  * Compares brand mentions in two runs. A provider is comparable only when the same prompts were eligible in both,
- * with the same models. The pooled line needs every provider, so an outage can never look like a gain.
+ * with the same models and brand rules. Only neutral prompts count, because a prompt that names a brand gets it back.
+ * The pooled line needs every provider, so an outage can never look like a gain.
  */
 export function compareRuns(before: RunDetail, after: RunDetail): { cohortProblem: string | null; trends: Trend[]; pooled: Trend[] } {
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -240,11 +244,14 @@ export function compareRuns(before: RunDetail, after: RunDetail): { cohortProble
         ? "The runs use different locales."
         : x.transport !== y.transport
           ? "One run is synthetic and the other is live."
-          : null;
+          : !after.observations.some((o) => o.prompt_kind === "neutral")
+            ? "Every prompt names a brand, so mentions say nothing about visibility."
+            : null;
   if (cohortProblem) return { cohortProblem, trends: [], pooled: [] };
 
-  const pairs = [...new Set([...before.observations, ...after.observations].map((o) => `${o.provider}/${o.mode}`))].sort();
-  const of = (detail: RunDetail, pair: string) => detail.observations.filter((o) => `${o.provider}/${o.mode}` === pair);
+  const neutral = (detail: RunDetail) => detail.observations.filter((o) => o.prompt_kind === "neutral");
+  const pairs = [...new Set([...neutral(before), ...neutral(after)].map((o) => `${o.provider}/${o.mode}`))].sort();
+  const of = (detail: RunDetail, pair: string) => neutral(detail).filter((o) => `${o.provider}/${o.mode}` === pair);
   const rate = (observations: Observation[], brand: string): Rate => {
     const eligible = observations.filter((o) => o.eligible);
     return { hits: eligible.filter((o) => o.brands.some((b) => b.brand_id === brand && b.mentioned)).length, of: eligible.length };
@@ -255,7 +262,9 @@ export function compareRuns(before: RunDetail, after: RunDetail): { cohortProble
     const prompts = (list: Observation[]) => list.filter((o) => o.eligible).map((o) => o.prompt_id);
     if (!prompts(a).length || !same(prompts(a), prompts(b))) return "Different prompts gave usable answers.";
     const used = (list: Observation[]) => [...new Set(list.flatMap((o) => (o.eligible ? [`${o.requested_model} ${o.actual_model}`] : [])))];
-    return same(used(a), used(b)) ? null : "The provider answered with a different model.";
+    if (!same(used(a), used(b))) return "The provider answered with a different model.";
+    const rules = (list: Observation[]) => [...new Set(list.flatMap((o) => (o.eligible ? [o.extraction_version ?? ""] : [])))];
+    return same(rules(a), rules(b)) ? null : "The rules that find brands changed between the runs.";
   };
   const problems = new Map(pairs.map((p) => [p, problem(p)]));
   const trends = after.brands.flatMap((brand) =>
@@ -275,16 +284,17 @@ export function compareRuns(before: RunDetail, after: RunDetail): { cohortProble
     provider: "all",
     mode: "",
     brand: brand.name,
-    before: rate(before.observations, brand.id),
-    after: rate(after.observations, brand.id),
+    before: rate(neutral(before), brand.id),
+    after: rate(neutral(after), brand.id),
     withheld: anyProblem ? "At least one provider cannot be compared, so a combined trend would mislead." : null,
   }));
   return { cohortProblem: null, trends, pooled };
 }
 
-/** Share of voice: a brand's mentions divided by all tracked brands' mentions, over eligible answers. Null when nothing was mentioned. */
+/** Share of voice: a brand's mentions divided by all tracked brands' mentions, over eligible answers to neutral prompts. Null when nothing was mentioned. */
 export function shareOfVoice(metrics: Metric[], brand: string): Rate & { share: number | null } {
   const sum = (list: Metric[]) => list.reduce((total, m) => total + m.mentions, 0);
-  const [hits, of] = [sum(metrics.filter((m) => m.brand_id === brand)), sum(metrics)];
+  const neutral = metrics.filter((m) => m.kind === "neutral");
+  const [hits, of] = [sum(neutral.filter((m) => m.brand_id === brand)), sum(neutral)];
   return { hits, of, share: of ? hits / of : null };
 }

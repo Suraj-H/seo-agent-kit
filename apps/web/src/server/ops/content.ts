@@ -13,6 +13,7 @@ export type Snapshot = {
   rendering: string;
   extracted_text: string | null;
   rule_version: string | null;
+  failed: boolean;
   extraction: {
     title?: string | null;
     description?: string | null;
@@ -82,12 +83,13 @@ export const addSnapshot = async (t: Tenant, project: string, raw: unknown) => {
   });
 };
 
-const fields = "id, page, version, captured_on, media_type, rendering, extracted_text, extraction, rule_version, created_at";
+const failed = `s.rule_version is null and not exists (select from app.jobs j where j.kind = 'inspect_snapshot' and j.dedupe_key = s.id::text and j.status in ('queued', 'running')) failed`;
+const fields = `s.id, s.page, s.version, s.captured_on, s.media_type, s.rendering, s.extracted_text, s.extraction, s.rule_version, s.created_at, ${failed}`;
 export const listSnapshots = (t: Tenant, project: string) =>
   tenant(t, (db) =>
     many<Omit<Snapshot, "extracted_text" | "extraction"> & { attention: number }>(
       db,
-      `select s.id, s.page, s.version, s.captured_on, s.media_type, s.rendering, s.rule_version, s.created_at,
+      `select s.id, s.page, s.version, s.captured_on, s.media_type, s.rendering, s.rule_version, s.created_at, ${failed},
      (select count(*) from app.snapshot_findings f where f.snapshot_id = s.id and f.result = 'attention') attention
    from app.snapshots s where s.project_id = $1 order by s.page, s.version desc limit 200`,
       [project],
@@ -96,7 +98,7 @@ export const listSnapshots = (t: Tenant, project: string) =>
 
 export const getSnapshot = (t: Tenant, project: string, id: string) =>
   tenant(t, async (db) => ({
-    snapshot: await one<Snapshot>(db, `select ${fields} from app.snapshots where project_id = $1 and id = $2`, [project, id]),
+    snapshot: await one<Snapshot>(db, `select ${fields} from app.snapshots s where s.project_id = $1 and s.id = $2`, [project, id]),
     findings: await many<Finding>(
       db,
       "select rule, result, evidence from app.snapshot_findings where snapshot_id = $1 order by result = 'attention' desc, result = 'unknown' desc, rule",
@@ -126,13 +128,20 @@ export const addQuestion = async (t: Tenant, project: string, raw: unknown) => {
 export const removeQuestion = (t: Tenant, project: string, id: string) =>
   tenant(t, (db) => one(db, "delete from app.questions where project_id = $1 and id = $2 returning id", [project, id]));
 
+/** Browsers send CRLF line ends. Saved page text uses LF, and the match is word for word. */
+export const passage = z
+  .string()
+  .transform((v) => v.replaceAll("\r\n", "\n").trim())
+  .pipe(z.string().max(5000))
+  .default("");
+
 export const answerQuestion = async (t: Tenant, project: string, raw: unknown) => {
   const v = z
     .object({
       questionId: z.uuid(),
       snapshotId: z.uuid("Choose a snapshot of this page."),
       status: z.enum(["covered", "partial", "missing", "unknown"]),
-      passage: z.string().trim().max(5000).default(""),
+      passage,
     })
     .parse(raw);
   const needsPassage = v.status === "covered" || v.status === "partial";

@@ -31,7 +31,8 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
           </p>
         </div>
       </div>
-      <Refresh active={!s.rule_version} />
+      <Refresh active={!s.rule_version && !s.failed} />
+      {s.failed && <p className="notice">This file could not be read. Save the page again, for example as plain text.</p>}
       <section>
         <h2>Checks</h2>
         <div className="scroll">

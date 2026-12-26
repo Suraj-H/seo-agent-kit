@@ -1,11 +1,20 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Browser, expect, type Page, test } from "@playwright/test";
+import { type Browser, type BrowserContextOptions, chromium, expect, type Page, test } from "@playwright/test";
+import { withClient } from "../../scripts/config";
 
 const demo = join(import.meta.dirname, "../fixtures/demo");
 const password = `e2e-${crypto.randomUUID()}`;
 const [owner, guest] = ["owner@example.test", "guest@example.test"];
 const shots = process.env.E2E_SHOTS;
+
+/** For what a person cannot do in the browser: letting time pass and looking at stored rows. */
+const sql = (text: string, values: unknown[] = []) =>
+  withClient(process.env.E2E_DATABASE_URL ?? "", async (c) => (await c.query(text, values)).rows as Record<string, unknown>[]);
+const mails = (to: string) => {
+  const directory = process.env.E2E_MAIL ?? "";
+  return readdirSync(directory).filter((f) => JSON.parse(readFileSync(join(directory, f), "utf8")).to === to).length;
+};
 
 async function link(to: string, pattern: RegExp): Promise<string> {
   let found = "";
@@ -25,10 +34,11 @@ async function link(to: string, pattern: RegExp): Promise<string> {
   return found;
 }
 async function signIn(page: Page, email: string, secret = password) {
-  await page.getByLabel("Email address").fill(email);
-  await page.getByLabel("Password", { exact: true }).fill(secret);
   // The local server has no trusted proxy, so everyone shares one strict sign-in limit. Wait instead of weakening it.
   await expect(async () => {
+    // Filled each time, because a click before the script has loaded reloads the page.
+    await page.getByLabel("Email address").fill(email);
+    await page.getByLabel("Password", { exact: true }).fill(secret);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByText("Too many attempts")).toBeHidden({ timeout: 1500 });
     await page.waitForURL((u) => !u.pathname.startsWith("/sign-in"), { timeout: 3000 });
@@ -55,7 +65,9 @@ const shot = async (page: Page, name: string) => {
 const noSideScroll = async (page: Page) =>
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
 
+let browser: Browser;
 let page: Page;
+let signedIn: BrowserContextOptions["storageState"];
 let project = "";
 let errors: string[] = [];
 const watch = (p: Page) => {
@@ -64,19 +76,37 @@ const watch = (p: Page) => {
     if (m.type() === "error" && !/status of (4\d\d)/.test(m.text())) errors.push(m.text());
   });
 };
-const fresh = async (browser: Browser) => {
-  const p = await (await browser.newContext()).newPage();
+const fresh = async (options?: BrowserContextOptions) => {
+  const p = await (await browser.newContext(options)).newPage();
   watch(p);
   return p;
 };
 
 test.describe.configure({ mode: "serial" });
-test.beforeAll(async ({ browser }) => {
-  page = await fresh(browser);
+// A new browser for each test, with the session of the last one. An installed Chrome can restart itself after half a
+// minute to update, which would end a browser that all tests share.
+test.beforeEach(async () => {
+  const { channel } = test.info().project.use;
+  browser = await chromium.launch(channel ? { channel } : {});
+  page = await fresh({ storageState: signedIn });
 });
-test.afterEach(() => {
-  expect(errors).toEqual([]);
+test.afterEach(async () => {
+  signedIn = await page.context().storageState();
+  await browser.close();
+  const seen = errors;
   errors = [];
+  expect(seen).toEqual([]);
+});
+
+test("a click before the page's script has loaded never puts the password in the address", async () => {
+  const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
+  await plain.goto("/sign-in");
+  await plain.getByLabel("Email address").fill(owner);
+  await plain.getByLabel("Password", { exact: true }).fill(password);
+  await plain.getByRole("button", { name: "Sign in" }).click();
+  await plain.waitForLoadState();
+  expect(plain.url()).not.toContain("password");
+  await plain.context().close();
 });
 
 test("a new person verifies, signs in and creates a project", async () => {
@@ -87,7 +117,10 @@ test("a new person verifies, signs in and creates a project", async () => {
   await page.getByLabel("Email address").fill(owner);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Verify your email" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "We sent you a new link" })).toBeVisible();
+  await expect(() => expect(mails(owner)).toBe(2)).toPass({ timeout: 5000 });
+  await page.goto((await link(owner, /http\S+verify-email\S+/)).replace(/token=[^&]{10}/, "token=xxxxxxxxxx"));
+  await expect(page.getByRole("alert").filter({ hasText: "expired or was already used" })).toBeVisible();
   await page.goto(await link(owner, /http\S+verify-email\S+/));
   await expect(page.getByText("Your email address is verified")).toBeVisible();
   await signIn(page, owner);
@@ -127,7 +160,7 @@ test("a review is held, then approved, published and followed up", async () => {
   await form.getByLabel("Page address").fill("https://example.org/guide");
   await form.getByLabel("Saved on").fill("2026-11-29");
   await form.getByLabel("Format").selectOption("text/plain");
-  await form.getByLabel("Or paste the content").fill(readFileSync(join(demo, "snapshot.txt"), "utf8"));
+  await form.getByLabel("Or paste the content").fill(`${readFileSync(join(demo, "snapshot.txt"), "utf8")}\nRest on Friday.`);
   await form.getByRole("button", { name: "Save snapshot" }).click();
   await expect(page.getByText("Nothing to fix found")).toBeVisible();
 
@@ -152,7 +185,10 @@ test("a review is held, then approved, published and followed up", async () => {
   await page.getByLabel("Follow up on").fill("2027-01-10");
   await page.getByRole("button", { name: "Save decision" }).click();
   await expect(page.getByRole("alert").filter({ hasText: "not found word for word" })).toBeVisible();
-  await page.getByLabel("Exact passage").fill("The plan allows three sessions each week.");
+  // Two lines, because a browser sends other line ends than the saved text has.
+  const saved = (await page.locator("pre.copy").first().innerText()).split("\n");
+  const first = saved.findIndex((l) => l.includes("The plan allows three sessions each week."));
+  await page.getByLabel("Exact passage").fill(saved.slice(first, first + 2).join("\n"));
   await page.getByRole("button", { name: "Save decision" }).click();
   await expect(page.getByRole("heading", { name: "Version 2: Approve edit" })).toBeVisible();
   await page.getByLabel("Went live at").fill("2026-12-01T15:30");
@@ -162,6 +198,7 @@ test("a review is held, then approved, published and followed up", async () => {
   await page.getByLabel("What limits this conclusion?").fill("Too few days have passed.");
   await page.getByRole("button", { name: "Record result" }).click();
   await expect(page.getByRole("heading", { name: "Result: Insufficient evidence" })).toBeVisible();
+  await expect(page.getByText("went live before its approval was saved")).toBeVisible();
   await shot(page, "page-review");
 });
 
@@ -169,11 +206,15 @@ test("suggestions and a saved report keep their numbers", async () => {
   await page.goto(project);
   await page.getByRole("button", { name: "Find suggestions" }).click();
   await expect(page.getByText("People see this page but click less")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Edits waiting for a result" })).toBeVisible();
+  await expect(page.getByText("Published, not enough evidence yet")).toBeVisible();
   await page.goto(`${project}/reports`);
   await page.getByLabel("Title").fill("Week 48");
   await page.getByRole("button", { name: "Create report" }).click();
   await expect(page.getByRole("heading", { name: "Week 48" })).toBeVisible();
   await expect(page.getByText("2 of 5 pages lost clicks")).toBeVisible();
+  await expect(page.getByText(/2026\s+compared with/)).toBeVisible();
+  await expect(page.getByText("Not decided").first()).toBeVisible();
   const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download CSV" }).click()]);
   expect(readFileSync(await file.path(), "utf8")).toContain("https://example.org/guide,100,1000,70,1000,20,150,25,200,30,Review decline");
   await shot(page, "report");
@@ -215,6 +256,10 @@ test("an outage in one AI provider is never shown as a change", async () => {
     if (!(await page.getByRole("button", { name: "Start run" }).isVisible()))
       await page.locator("summary", { hasText: "Start a run" }).click();
     await page.getByLabel("Synthetic answers to use").selectOption(set);
+    await expect(page.getByText("This run asks 4 questions")).toBeVisible();
+    await page.getByRole("checkbox", { name: /Perplexity/ }).uncheck();
+    await expect(page.getByText("This run asks 3 questions")).toBeVisible();
+    await page.getByRole("checkbox", { name: /Perplexity/ }).check();
     await page.getByRole("button", { name: "Start run" }).click();
     await expect(
       page.getByRole("heading", { name: set === "baseline" ? "4 of 4 answers can be counted" : "3 of 4 answers can be counted" }),
@@ -224,7 +269,7 @@ test("an outage in one AI provider is never shown as a change", async () => {
   await shot(page, "ai-run");
 });
 
-test("an invited viewer reads but cannot change, and loses access at once", async ({ browser }) => {
+test("an invited viewer reads but cannot change, and loses access at once", async () => {
   const org = project.split("/p/")[0] ?? "";
   await page.goto(`${org}/settings`);
   await page.getByLabel("Email address").fill(guest);
@@ -235,7 +280,7 @@ test("an invited viewer reads but cannot change, and loses access at once", asyn
   await page.getByRole("button", { name: "Send invitation" }).click();
   await expect(page.getByText(`Invitation sent to ${guest}`)).toBeVisible();
   const invitation = await link(guest, /http\S+\/invite\/\S+/);
-  const other = await fresh(browser);
+  const other = await fresh();
   await register(other, guest, `?next=${encodeURIComponent(new URL(invitation).pathname)}`);
   await other.goto(await link(guest, /http\S+verify-email\S+/));
   await signIn(other, guest);
@@ -265,6 +310,55 @@ test("an invited viewer reads but cannot change, and loses access at once", asyn
   await other.context().close();
 });
 
+test("an ended, forged or foreign session changes nothing", async () => {
+  test.setTimeout(90_000); // Two sign-ins, each held back by the shared sign-in limit.
+  const count = async () => Number((await sql("select count(*) n from app.questions"))[0]?.n);
+  await page.goto(`${project}/content`);
+  const before = await count();
+  const cookies = await page.context().cookies();
+  const session = cookies.find((c) => c.name.includes("session_token"));
+  const token = decodeURIComponent(session?.value ?? "").split(".")[0];
+  const ask = async () => {
+    if (!(await page.getByLabel("Question", { exact: true }).isVisible()))
+      await page.locator("summary", { hasText: "Add a question" }).click();
+    await page.getByLabel("Question", { exact: true }).fill("Is this saved?");
+    await page
+      .locator("form", { has: page.getByRole("button", { name: "Add question" }) })
+      .getByLabel("Page address")
+      .fill("https://example.org/guide");
+    await page.getByRole("button", { name: "Add question" }).click();
+  };
+  // The page is already open when the session ends, so only the server action itself can refuse.
+  expect(await sql("select 1 from auth.session where token = $1", [token])).toHaveLength(1);
+  await sql(`update auth.session set "expiresAt" = now() - interval '1 minute' where token = $1`, [token]);
+  await ask();
+  await expect(page.getByText("Your session has ended")).toBeVisible();
+  expect(await count()).toBe(before);
+  await page.goto(project);
+  await expect(page).toHaveURL(/sign-in/);
+
+  const forged = await browser.newContext();
+  await forged.addCookies([{ ...(session as NonNullable<typeof session>), value: `${token}.${"A".repeat(43)}%3D` }]);
+  const intruder = await forged.newPage();
+  await intruder.goto(project);
+  await expect(intruder).toHaveURL(/sign-in/);
+  const foreign = await forged.request.post("/api/auth/sign-in/email", {
+    headers: { origin: "https://evil.example" },
+    data: { email: owner, password },
+  });
+  expect(foreign.status()).toBe(403);
+  await forged.close();
+
+  await page.goto("/sign-in");
+  await signIn(page, owner);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/sign-in/);
+  await page.goto(project);
+  await expect(page).toHaveURL(/sign-in/);
+  await page.goto("/sign-in");
+  await signIn(page, owner);
+});
+
 test("pages work on a phone and with a keyboard", async () => {
   await page.setViewportSize({ width: 375, height: 812 });
   for (const path of ["", "/sources", "/content", "/visibility", "/reports", "/settings"]) {
@@ -279,8 +373,9 @@ test("pages work on a phone and with a keyboard", async () => {
   await page.setViewportSize({ width: 1280, height: 800 });
 });
 
-test("a password reset ends other sessions, and the old link stops working", async ({ browser }) => {
-  const other = await fresh(browser);
+test("a password reset ends other sessions, and the old link stops working", async () => {
+  test.setTimeout(90_000);
+  const other = await fresh();
   await other.goto("/forgot-password");
   await other.getByLabel("Email address").fill(owner);
   await other.getByRole("button", { name: "Send reset link" }).click();
@@ -307,12 +402,41 @@ test("a password reset ends other sessions, and the old link stops working", asy
   const headers = { origin: "http://localhost:3100" };
   const direct = await other.request.post("/api/auth/delete-user", { data: {}, headers });
   expect(direct.ok()).toBe(false);
+  expect(direct.status()).not.toBe(403);
   await other.reload();
   await expect(other.getByText("No projects yet")).toBeVisible();
+
+  await other.getByRole("link", { name: "People and usage" }).click();
+  await other.getByLabel(/to confirm/).fill("Alpha");
+  other.once("dialog", (d) => d.accept());
+  await other.getByRole("button", { name: "Delete organisation" }).click();
+  await expect(other).not.toHaveURL(/settings/);
+  await other.goto("/account");
+  await other.getByLabel("Your email address").fill(owner);
+  await other.getByLabel("Your password").fill(`new-${password}`);
+  other.once("dialog", (d) => d.accept());
+  await other.getByRole("button", { name: "Delete account" }).click();
+  await expect(other).toHaveURL(/sign-in/);
+  expect(await sql('select 1 from auth."user" where email = $1', [owner])).toEqual([]);
+  expect(await sql("select 1 from app.organizations where name = 'Alpha'")).toEqual([]);
 });
 
-test("a person without an organisation can delete the account, and it is gone", async ({ browser }) => {
-  const person = await fresh(browser);
+test("someone whose address was registered by another person gets in with a password reset", async () => {
+  const person = await fresh();
+  const email = "taken@example.test";
+  await register(person, email);
+  await person.goto("/forgot-password");
+  await person.getByLabel("Email address").fill(email);
+  await person.getByRole("button", { name: "Send reset link" }).click();
+  await person.goto(await link(email, /http\S+reset-password\S+/));
+  await person.getByLabel("Password").fill(`mine-${password}`);
+  await person.getByRole("button", { name: "Save new password" }).click();
+  await expect(person.getByText("Your new password is saved")).toBeVisible();
+  await signIn(person, email, `mine-${password}`);
+});
+
+test("a person without an organisation can delete the account, and it is gone", async () => {
+  const person = await fresh();
   const email = "leaver@example.test";
   await register(person, email);
   await person.goto(await link(email, /http\S+verify-email\S+/));

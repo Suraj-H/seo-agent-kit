@@ -1,8 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createCipheriv, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { processEnv, root, secrets } from "../../scripts/config";
+import { processEnv, root } from "../../scripts/config";
 import type { TestDatabase } from "./database";
 
 export function startWorker(db: TestDatabase, fixtureUrl: string, extra: Record<string, string> = {}) {
@@ -50,11 +49,4 @@ export async function jobEnds(db: TestDatabase, id: string) {
     );
     return rows[0] as { status: string; error_code: string | null; error_message: string | null; attempts: number } | undefined;
   });
-}
-
-/** Same format as apps/web/src/server/seal.ts, which has its own test against the worker. */
-export function sealForTest(plain: string, context: string): Buffer {
-  const nonce = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", Buffer.from(secrets().tokenKey, "base64"), nonce).setAAD(Buffer.from(context));
-  return Buffer.concat([nonce, cipher.update(plain, "utf8"), cipher.final(), cipher.getAuthTag()]);
 }

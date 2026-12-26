@@ -5,7 +5,7 @@ import { Empty, Field, Tag } from "@/ui/bits";
 import { Form, Refresh } from "@/ui/form";
 import { Tabs } from "@/ui/tabs";
 import { Top } from "@/ui/top";
-import { createProject } from "../../actions";
+import { createProject, deleteProject } from "../../actions";
 
 export default async function Page({ params }: { params: Promise<{ org: string }> }) {
   const { user, organizations, organization, t, isOwner } = await orgPage(params);
@@ -23,7 +23,7 @@ export default async function Page({ params }: { params: Promise<{ org: string }
       />
       <main id="content">
         <h1>{organization.name}</h1>
-        <Refresh active={projects.some((p) => p.deleting)} />
+        <Refresh active={projects.some((p) => p.deleting && !p.stuck)} />
         {projects.length ? (
           <div className="scroll">
             <table>
@@ -40,7 +40,22 @@ export default async function Page({ params }: { params: Promise<{ org: string }
                     <td>{p.deleting ? p.name : <Link href={`${base}/p/${p.id}`}>{p.name}</Link>}</td>
                     <td className="url">{p.origin}</td>
                     <td>
-                      {p.deleting ? <Tag tone="bad">Being deleted</Tag> : p.archived ? <Tag>Archived</Tag> : <Tag tone="good">Active</Tag>}
+                      {p.stuck ? (
+                        <>
+                          <Tag tone="bad">Deletion stopped</Tag>
+                          {isOwner && (
+                            <Form action={deleteProject.bind(null, organization.id, p.id)} submit="Delete again" quiet>
+                              <input type="hidden" name="name" value={p.name} />
+                            </Form>
+                          )}
+                        </>
+                      ) : p.deleting ? (
+                        <Tag tone="bad">Being deleted</Tag>
+                      ) : p.archived ? (
+                        <Tag>Archived</Tag>
+                      ) : (
+                        <Tag tone="good">Active</Tag>
+                      )}
                     </td>
                   </tr>
                 ))}

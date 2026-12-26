@@ -5,6 +5,7 @@ import { chmodSync, cpSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { bootstrap, databaseUrl, localDir, withClient } from "./config";
 import { migrate } from "./migrate";
+import { deletions, reapplyDeletions } from "./operator";
 import { start, stop } from "./postgres";
 
 const [source, restored] = [join(localDir, "rehearsal-source"), join(localDir, "rehearsal-restored")];
@@ -46,19 +47,34 @@ try {
   await start(source, sourcePort);
   const [victim] = await admin<{ id: string }>(sourcePort, "select id from app.projects order by id limit 1");
   await admin(sourcePort, "select app.reapply_deletions(array[$1]::uuid[])", [victim?.id]);
-  const tombstones = (await admin<{ project_id: string }>(sourcePort, "select project_id from app.deletion_tombstones")).map(
-    (t) => t.project_id,
-  );
+  // One person deletes their organisation and account.
+  await admin(sourcePort, "delete from app.projects where organization_id = (select id from app.organizations where name = 'Org 3')");
+  await withClient(databaseUrl("web_app", name, sourcePort), async (c) => {
+    const [org] = await admin<{ id: string }>(sourcePort, "select id from app.organizations where name = 'Org 3'");
+    await c.query("begin");
+    await c.query(
+      "select set_config('app.user_id', 'user_3', true), set_config('app.user_email', '3@example.test', true), set_config('app.org_id', $1, true)",
+      [org?.id],
+    );
+    await c.query("select app.delete_organization()");
+    await c.query("select app.forget_member()");
+    await c.query("commit");
+  });
+  const saved = await withClient(databaseUrl("app_owner", name, sourcePort), deletions);
 
   const began = performance.now();
   await start(restored, restoredPort);
   assert.deepEqual((await admin(restoredPort, counts))[0], atBackup, "the restored rows match the backup");
-  await admin(restoredPort, "select app.reapply_deletions($1::uuid[])", [tombstones]);
+  await withClient(databaseUrl("app_owner", name, restoredPort), (app) =>
+    withClient(databaseUrl("auth_owner", name, restoredPort), (auth) => reapplyDeletions(app, auth, saved)),
+  );
   assert.equal(
     (await admin(restoredPort, "select 1 from app.projects where id = $1", [victim?.id])).length,
     0,
     "the deleted project stays deleted",
   );
+  assert.equal((await admin(restoredPort, "select 1 from app.organizations where name = 'Org 3'")).length, 0, "so does the organisation");
+  assert.equal((await admin(restoredPort, "select 1 from app.memberships where user_id = 'user_3'")).length, 0, "and the account's access");
   for (const schema of ["auth", "app"] as const)
     assert.equal(await migrate(schema, databaseUrl(`${schema}_owner`, name, restoredPort)), 0, "no migration is pending");
   await withClient(databaseUrl("web_app", name, restoredPort), async (c) => {

@@ -199,6 +199,65 @@ test("two owners removing each other at the same time leave one owner", async ()
   );
 });
 
+test("a removed member comes back only through an invitation", async () => {
+  const [boss, gone] = [person("boss"), person("gone")];
+  const { org } = await db.workspace(boss, "Return");
+  await db.admin("insert into app.memberships (organization_id, user_id, email, role) values ($1, $2, $3, 'editor')", [
+    org,
+    gone.id,
+    gone.email,
+  ]);
+  const change = (status: string) => db.as(boss, org, (c) => c.query("select app.change_member($1, 'owner', $2)", [gone.id, status]));
+  await change("removed");
+  await assert.rejects(change("active"), code("P0002"));
+});
+
+test("an only owner can delete the empty organisation and then the account, and nothing personal stays", async () => {
+  const [solo, mate] = [person("solo"), person("mate")];
+  const { org, project } = await db.workspace(solo, "Solo");
+  const shared = await db.workspace(mate, "Shared");
+  await db.admin("insert into app.memberships (organization_id, user_id, email, role) values ($1, $2, $3, 'owner')", [
+    shared.org,
+    solo.id,
+    solo.email,
+  ]);
+  await db.admin(
+    "insert into app.invitations (organization_id, email, role, token_hash, invited_by) values ($1, $2, 'viewer', sha256('solo'), 'x')",
+    [shared.org, solo.email],
+  );
+  await db.admin(
+    `insert into app.connections (organization_id, project_id, site_id, provider, scopes, google_subject, property, state, connected_by)
+     values ($1, $2, $3, 'gsc', '{}', 's', 'p', 'active', $4)`,
+    [shared.org, shared.project, shared.site, solo.id],
+  );
+  const forget = () => db.as(solo, null, (c) => c.query("select app.forget_member()"));
+  const remove = (who = solo) => db.as(who, org, (c) => c.query("select app.delete_organization()"));
+  await assert.rejects(forget(), code("SAK02"));
+  await assert.rejects(remove(mate), code("42501"));
+  await assert.rejects(remove(), code("SAK15"), "projects are deleted first, by their own job");
+  await db.admin("delete from app.projects where id = $1", [project]);
+  await remove();
+  await forget();
+  const left = await db.admin(
+    `select (select count(*) from app.memberships where email = $1) + (select count(*) from app.invitations where email = $1)
+       + (select count(*) from app.audit_log where resource = $1) n, (select state from app.connections where connected_by = $2) state,
+       (select count(*) from app.identity_tombstones where id in ($2, $3)) tombstones`,
+    [solo.email, solo.id, org],
+  );
+  assert.deepEqual(left.rows, [{ n: "0", state: "disconnected", tombstones: "2" }]);
+});
+
+test("a delete never reaches another organisation's rows", async () => {
+  const [a, b] = [await db.workspace(person("dela"), "A"), await db.workspace(person("delb"), "B")];
+  await db.admin(
+    "insert into app.questions (organization_id, project_id, site_id, text, page, origin, created_by) values ($1, $2, $3, 'Why so?', 'https://example.org/', 'manual', 'x')",
+    [b.org, b.project, b.site],
+  );
+  const removed = await db.as(a.owner, a.org, (c) => c.query("delete from app.questions where project_id = $1", [b.project]));
+  assert.equal(removed.rowCount, 0);
+  assert.equal((await db.admin("select 1 from app.questions where project_id = $1", [b.project])).rowCount, 1);
+});
+
 test("an invitation works once, for the invited verified address, before it expires", async () => {
   const guest = person("guest");
   const invite = async (token: string) =>

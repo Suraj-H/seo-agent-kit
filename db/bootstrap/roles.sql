@@ -8,7 +8,12 @@ begin
     if not exists (select from pg_roles where rolname = r) then
       execute format('create role %I login nosuperuser nocreatedb nocreaterole nobypassrls', r);
     end if;
-    execute format('alter role %I password %L', r, current_setting('bootstrap.' || r));
+    begin
+      execute format('alter role %I password %L', r, current_setting('bootstrap.' || r));
+    exception when others then
+      -- The original error would put this statement, with its password, in the server log.
+      raise exception 'could not set the password of role % (%)', r, sqlstate;
+    end;
   end loop;
 end $$;
 

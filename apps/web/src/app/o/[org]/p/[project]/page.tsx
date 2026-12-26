@@ -1,11 +1,12 @@
 import Link from "next/link";
+import { listConnections } from "@/server/ops/google";
 import { compare, type PageRow, propertyTotals } from "@/server/ops/imports";
-import { listRecommendations } from "@/server/ops/recommendations";
-import { listReviews } from "@/server/ops/reviews";
+import { listRecommendations, SUGGESTION_LIMIT } from "@/server/ops/recommendations";
+import { weeklyReviews } from "@/server/ops/reviews";
 import { listJobs } from "@/server/ops/workspace";
 import { found, projectPage } from "@/server/page";
 import { fill, templates } from "@/shared/recommend";
-import { day, Empty, Field, number, Pair, pathOf, percent, Tag, Totals, words } from "@/ui/bits";
+import { day, Empty, Field, number, Pair, pathOf, percent, range, Tag, Totals, words } from "@/ui/bits";
 import { Form, Refresh } from "@/ui/form";
 import { Source } from "@/ui/source";
 import { decideRecommendation, refreshRecommendations, requestWording } from "../../../../actions";
@@ -23,11 +24,10 @@ export default async function Page({
 }) {
   const { t, project, base, canEdit, organization } = await projectPage(params);
   const q = await searchParams;
-  const [comparison, reviews, jobs, suggested] = await Promise.all([
+  const [comparison, jobs, connections] = await Promise.all([
     found(compare(t, project.id, q.import, q.after)),
-    listReviews(t, project.id),
     listJobs(t, project.id),
-    listRecommendations(t, project.id),
+    listConnections(t, project.id),
   ]);
   const active = jobs.some(
     (j) =>
@@ -35,11 +35,34 @@ export default async function Page({
       ["import", "google_sync", "explain"].includes(j.kind) &&
       j.run_after.getTime() < Date.now() + 60_000,
   );
+  // The newest attempt of each kind. A failure that a later attempt repaired is not shown.
+  const failed = ["import", "google_sync"]
+    .map((kind) => jobs.find((j) => j.kind === kind && !["queued", "running", "cancelled"].includes(j.status)))
+    .filter((j) => j?.status === "failed");
+  const lost = connections.filter((c) => c.state === "reconnect_needed");
+  const problems = (failed.length > 0 || lost.length > 0) && (
+    <div className="notice">
+      {lost.map((c) => (
+        <p key={c.id}>
+          Google access for {c.provider === "gsc" ? "Search Console" : "Google Analytics"} has ended, so no new data arrives.
+        </p>
+      ))}
+      {failed.map((j) => (
+        <p key={j?.id}>
+          The last {j?.kind === "import" ? "upload was refused" : "Google sync failed"}. {j?.error_message}
+        </p>
+      ))}
+      <p>
+        <Link href={`${base}/sources`}>Open Sources</Link>
+      </p>
+    </div>
+  );
   if (!comparison)
     return (
       <main id="content">
         <h1>Weekly review</h1>
         <Refresh active={active} />
+        {problems}
         <Empty title="Add page data to start">
           <p>Upload two matching Search Console periods, or connect Search Console. Then this page lists the clicks each page lost.</p>
           <Link className="button" href={`${base}/sources`}>
@@ -49,11 +72,19 @@ export default async function Page({
       </main>
     );
   const { source, summary, rows, next } = comparison;
-  const totals = await propertyTotals(t, source.id);
-  const reviewed = new Map(reviews.filter((r) => r.import_id === source.id).map((r) => [r.page, r]));
+  const [totals, items, reviews] = await Promise.all([
+    propertyTotals(t, source.id),
+    listRecommendations(t, source.id),
+    weeklyReviews(
+      t,
+      project.id,
+      source.id,
+      rows.map((r) => r.page),
+    ),
+  ]);
+  const reviewed = new Map(reviews.here.map((r) => [r.page, r]));
+  const earlier = new Map(reviews.earlier.map((r) => [r.page, r]));
   const max = Math.max(1, ...rows.flatMap((r) => [r.previous?.clicks ?? 0, r.current?.clicks ?? 0]));
-  const open = reviews.filter((r) => !r.result && (r.decision === "approve_edit" || r.decision === "propose_edit"));
-  const items = suggested.source?.id === source.id ? suggested.items : [];
   return (
     <main id="content">
       <Refresh active={active} />
@@ -68,6 +99,7 @@ export default async function Page({
           </p>
         </div>
       </div>
+      {problems}
       <Source source={source} />
       {totals && (
         <section>
@@ -81,6 +113,7 @@ export default async function Page({
         <ul className="pages">
           {rows.map((r) => {
             const review = reviewed.get(r.page);
+            const before = earlier.get(r.page);
             return (
               <li key={r.page}>
                 <div>
@@ -90,6 +123,11 @@ export default async function Page({
                   {review && (
                     <p className="facts">
                       {words(review.decision)}, version {review.version}
+                    </p>
+                  )}
+                  {!review && before && (
+                    <p className="facts">
+                      Other dates, {range(before.current_start, before.current_end)}: {words(before.decision).toLowerCase()}
                     </p>
                   )}
                 </div>
@@ -120,7 +158,10 @@ export default async function Page({
         <div className="head">
           <div>
             <h2>Suggested next steps</h2>
-            <p className="facts">Fixed rules choose these from the recorded numbers. They are ideas to check, not conclusions.</p>
+            <p className="facts">
+              Fixed rules choose these from the recorded numbers. They are ideas to check, not conclusions. Only the {SUGGESTION_LIMIT}{" "}
+              pages with the largest losses are considered.
+            </p>
           </div>
           {canEdit && source.state === "published" && (
             <Form action={refreshRecommendations.bind(null, organization.id, project.id, source.id)} submit="Find suggestions" quiet />
@@ -131,19 +172,24 @@ export default async function Page({
             <div className="row">
               <h3>{templates[r.rule].title}</h3>
               {r.decision && <Tag tone={r.decision === "accepted" ? "good" : undefined}>{words(r.decision)}</Tag>}
-              {r.explanation_source === "model" && <Tag>Wording by an AI model, numbers from your data</Tag>}
             </div>
             <p>
               <Link href={`${base}/review?import=${r.import_id}&page=${encodeURIComponent(r.page)}`}>{pathOf(r.page)}</Link>
             </p>
-            <p>{fill(r.explanation ?? templates[r.rule].text, r.facts)}</p>
+            <p>{fill(templates[r.rule].text, r.facts)}</p>
+            {r.explanation && (
+              <p>
+                <strong>Another possible cause, picked by an AI model from a fixed list: </strong>
+                {r.explanation}
+              </p>
+            )}
             <p>
               <strong>Next: </strong>
               {templates[r.rule].next}
             </p>
             {r.sources_missing.length > 0 && <p className="facts">Not available for this suggestion: {r.sources_missing.join(", ")}.</p>}
             {r.decision_reason && <p className="facts">Reason: {r.decision_reason}</p>}
-            {r.wording && r.explanation_source === "template" && <p className="facts">Model wording {r.wording}</p>}
+            {r.wording && !r.explanation && <p className="facts">Another possible cause: {r.wording}</p>}
             {canEdit && (
               <details>
                 <summary>Decide</summary>
@@ -161,7 +207,11 @@ export default async function Page({
                     </Field>
                   </Form>
                   {!r.wording && (
-                    <Form action={requestWording.bind(null, organization.id, project.id, r.id)} submit="Ask for model wording" quiet />
+                    <Form
+                      action={requestWording.bind(null, organization.id, project.id, r.id)}
+                      submit="Ask for another possible cause"
+                      quiet
+                    />
                   )}
                 </div>
               </details>
@@ -169,9 +219,12 @@ export default async function Page({
           </article>
         ))}
       </section>
-      {open.length > 0 && (
+      {reviews.open.length > 0 && (
         <section>
           <h2>Edits waiting for a result</h2>
+          <p className="facts">
+            An edit stays here until a result other than “Insufficient evidence” is recorded, or its review is dismissed.
+          </p>
           <div className="scroll">
             <table>
               <thead>
@@ -182,13 +235,15 @@ export default async function Page({
                 </tr>
               </thead>
               <tbody>
-                {open.map((r) => (
+                {reviews.open.map((r) => (
                   <tr key={r.import_id + r.page}>
                     <td className="url">
                       <Link href={`${base}/review?import=${r.import_id}&page=${encodeURIComponent(r.page)}`}>{pathOf(r.page)}</Link>
                     </td>
-                    <td>{r.published_at ? "Published" : words(r.decision)}</td>
-                    <td>{r.follow_up_on ? day(r.follow_up_on) : "Not set"}</td>
+                    <td>{!r.published_at ? words(r.decision) : r.result ? "Published, not enough evidence yet" : "Published"}</td>
+                    <td>
+                      {r.follow_up_on ? day(r.follow_up_on) : "Not set"} {r.due && <Tag tone="note">Due</Tag>}
+                    </td>
                   </tr>
                 ))}
               </tbody>

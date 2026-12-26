@@ -20,11 +20,13 @@ function useSend(send: (data: Record<string, string>) => Promise<Reply>, done: s
           ? "Too many attempts. Wait one minute and try again."
           : error.code === "EMAIL_NOT_VERIFIED"
             ? "Verify your email address first. We sent you a new link."
-            : error.status === 401
-              ? "The email address or password is not correct."
-              : error.status === 0 || error.status >= 500
-                ? "The server did not answer. Try again."
-                : (error.message ?? "Check the form and try again.");
+            : error.code === "LINK_NOT_SENT"
+              ? "Verify your email address first. A new link could not be sent. Try again in a minute."
+              : error.status === 401
+                ? "The email address or password is not correct."
+                : error.status === 0 || error.status >= 500
+                  ? "The server did not answer. Try again."
+                  : (error.message ?? "Check the form and try again.");
       setState({ pending: false, error: message });
     } else if (typeof done === "string") setState({ pending: false, done });
     else done();
@@ -35,7 +37,8 @@ const Shell = ({ form, submit, children }: { form: ReturnType<typeof useSend>; s
   form.state.done ? (
     <p role="status">{form.state.done}</p>
   ) : (
-    <form className="stack" onSubmit={form.onSubmit}>
+    // A click before the script has loaded submits the form itself. As a GET it would put the password in the address.
+    <form className="stack" method="post" onSubmit={form.onSubmit}>
       {children}
       {form.state.error && (
         <p role="alert" className="bad">
@@ -62,7 +65,13 @@ const NewPassword = () => (
 
 export function SignIn({ next }: { next: string }) {
   const form = useSend(
-    ({ email = "", password = "" }) => client.signIn.email({ email, password }),
+    async ({ email = "", password = "" }) => {
+      const reply = await client.signIn.email({ email, password });
+      if (reply.error?.code !== "EMAIL_NOT_VERIFIED") return reply;
+      const callbackURL = `/sign-in?verified=1&next=${encodeURIComponent(next)}`;
+      const sent = await client.sendVerificationEmail({ email, callbackURL });
+      return sent.error ? { error: { status: sent.error.status, code: "LINK_NOT_SENT" } } : reply;
+    },
     () => window.location.assign(next),
   );
   return (
@@ -130,16 +139,25 @@ export function Reset({ token }: { token: string }) {
   );
 }
 export function SignOut() {
+  const [failed, setFailed] = useState(false);
   return (
-    <button
-      type="button"
-      className="quiet"
-      onClick={async () => {
-        await client.signOut();
-        window.location.assign("/sign-in");
-      }}
-    >
-      Sign out
-    </button>
+    <>
+      <button
+        type="button"
+        className="quiet"
+        onClick={async () => {
+          const { error } = await client.signOut().catch((): Reply => ({ error: { status: 0 } }));
+          if (error) setFailed(true);
+          else window.location.assign("/sign-in");
+        }}
+      >
+        Sign out
+      </button>
+      {failed && (
+        <span role="alert" className="bad">
+          You are still signed in. Try again.
+        </span>
+      )}
+    </>
   );
 }

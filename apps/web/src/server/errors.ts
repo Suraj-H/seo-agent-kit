@@ -27,7 +27,7 @@ const known: Record<string, [ErrorKind, string]> = {
   SAK07: ["conflict", "Only the latest approved version can be recorded as published."],
   SAK08: [
     "invalid",
-    "Choose a follow-up import whose earlier window ends before the publication date and whose later window starts after it.",
+    "Choose a follow-up import whose current window starts after the publication date. A window of the same length and source must end before that date.",
   ],
   SAK09: ["conflict", "The connection changed while you were connecting. Try again."],
   SAK10: ["invalid", "The snapshot belongs to a different page."],
@@ -35,6 +35,8 @@ const known: Record<string, [ErrorKind, string]> = {
   SAK12: ["invalid", "Choose “Missing” only when the snapshot shows the complete page. Use “Unknown” for this one."],
   SAK13: ["conflict", "The project is archived."],
   SAK14: ["forbidden", "This provider mode is not approved for use."],
+  SAK15: ["conflict", "Delete the organisation's projects first, and wait until they are gone."],
+  "40P01": ["unavailable", "Someone else was saving at the same moment. Try again."],
 };
 
 export function toAppError(error: unknown): AppError | null {

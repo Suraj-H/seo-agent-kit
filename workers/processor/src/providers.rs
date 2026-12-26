@@ -29,6 +29,8 @@ pub struct Answer {
     pub sources: Vec<Source>,
     pub usage: Value,
     pub cost_micros: Option<i64>,
+    /// The search found pages, but the answer does not show which of them it cites.
+    pub citations_unclear: bool,
     /// Why a delivered response cannot count, such as a cut-off answer.
     pub exclusion: Option<String>,
 }
@@ -238,8 +240,11 @@ fn perplexity(body: &Value) -> Result<Answer, String> {
             _ => {}
         }
     }
-    // Citations are [n] markers that point at result ids. A marker without a result cites nothing.
-    for marker in answer.text.clone().split('[').skip(1).filter_map(|rest| rest.split_once(']')).filter_map(|(n, _)| n.parse::<u64>().ok()) {
+    // Citations are [n] or [web:n] markers that point at result ids. A marker without a result cites nothing.
+    let marks = answer.text.clone();
+    let markers = marks.split('[').skip(1).filter_map(|rest| rest.split_once(']')).filter_map(|(n, _)| n.trim_start_matches("web:").parse::<u64>().ok());
+    answer.citations_unclear = !found.is_empty() && markers.clone().next().is_none();
+    for marker in markers {
         if let Some((_, result)) = found.iter().find(|(id, _)| *id == marker) {
             answer.add(result["url"].as_str(), result["title"].as_str(), true);
         }
@@ -253,4 +258,58 @@ fn perplexity(body: &Value) -> Result<Answer, String> {
         other => answer.exclusion = Some(format!("The response ended as {}.", other.unwrap_or("unknown"))),
     }
     Ok(answer)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const ALL: [&str; 4] = ["openai", "anthropic", "google", "perplexity"];
+
+    #[test]
+    fn an_unreadable_reply_is_an_error_for_every_provider() {
+        for provider in ALL {
+            assert!(parse(provider, &json!({"unexpected": true})).is_err(), "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_cut_off_answer_never_counts() {
+        let replies = [
+            json!({"status": "incomplete", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Half an"}]}]}),
+            json!({"stop_reason": "max_tokens", "content": [{"type": "text", "text": "Half an"}]}),
+            json!({"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "Half an"}]}}]}),
+            json!({"status": "incomplete", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Half an"}]}]}),
+        ];
+        for (provider, reply) in ALL.iter().zip(replies) {
+            assert!(parse(provider, &reply).unwrap().exclusion.is_some(), "{provider}");
+        }
+        assert!(parse("anthropic", &json!({"stop_reason": "pause_turn", "content": []})).unwrap().exclusion.is_some());
+    }
+
+    #[test]
+    fn an_answer_without_a_search_says_so() {
+        for (provider, reply) in [
+            ("openai", json!({"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hi"}]}]})),
+            ("anthropic", json!({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Hi"}]})),
+            ("perplexity", json!({"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "Hi"}]}]})),
+        ] {
+            assert_eq!(parse(provider, &reply).unwrap().search, Some(Search::NotRun), "{provider}");
+        }
+    }
+
+    #[test]
+    fn perplexity_markers_are_read_in_both_forms_and_unclear_without_any() {
+        let ask = |text: &str| {
+            let results = json!([{"id": 1, "url": "https://acme.test/a"}]);
+            let output = json!([{"type": "search_results", "results": results}, {"type": "message", "content": [{"type": "output_text", "text": text}]}]);
+            let answer = parse("perplexity", &json!({"status": "completed", "output": output})).unwrap();
+            (answer.sources.iter().filter(|s| s.cited).count(), answer.citations_unclear)
+        };
+        assert_eq!(ask("Good [1]."), (1, false));
+        assert_eq!(ask("Good [web:1]."), (1, false));
+        assert_eq!(ask("Good [9]."), (0, false), "a marker without a result cites nothing");
+        assert_eq!(ask("Good."), (0, true));
+    }
 }

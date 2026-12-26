@@ -15,7 +15,12 @@ type Faults = {
   noRefreshToken: boolean;
   guideClicks: number;
   missingAi: boolean;
-  pageSize: number | null;
+  /** The newest day that has final data. */
+  lastDay: string | null;
+  /** Splits the reply into full pages and repeats the last row of the first one on the second, as ties can. */
+  repeatRow: boolean;
+  setup: boolean;
+  fragment: boolean;
   delayMs: number;
 };
 const defaults: Faults = {
@@ -27,7 +32,10 @@ const defaults: Faults = {
   noRefreshToken: false,
   guideClicks: 70,
   missingAi: false,
-  pageSize: null,
+  lastDay: null,
+  repeatRow: false,
+  setup: false,
+  fragment: false,
   delayMs: 0,
 };
 
@@ -88,6 +96,7 @@ export async function startFixtures(port = 0) {
           ...(faults.noRefreshToken ? {} : { refresh_token: "fixture-refresh" }),
         });
       }
+      if (faults.setup) return reply(401, { error: "invalid_client" });
       if (faults.revoked || form.get("refresh_token") !== "fixture-refresh") return reply(400, { error: "invalid_grant" });
       return reply(200, { access_token: "fixture-access", expires_in: 3600 });
     }
@@ -159,9 +168,9 @@ function searchAnalytics(
   if (q.dimensions[0] === "date") {
     const rows = Array.from({ length: days }, (_, i) => ({
       keys: [new Date(Date.parse(q.startDate) + i * 86_400_000).toISOString().slice(0, 10)],
-      clicks: q.scope === "overall" ? (i < 28 ? 9 : 7) : 1,
+      clicks: q.scope === "overall" ? (days - i > 28 ? 9 : 7) : 1,
       impressions: q.scope === "overall" ? 100 : 10,
-    }));
+    })).filter((r) => !faults.lastDay || (r.keys[0] as string) <= faults.lastDay);
     return { rows, responseAggregationType: "byProperty" };
   }
   // The later of the two windows ends within the last week.
@@ -187,6 +196,19 @@ function searchAnalytics(
         impressions: Math.floor(r.impressions / (4 + i)),
       })),
     );
+  }
+  if (faults.fragment) rows = rows.flatMap((r) => [r, { ...r, keys: [`${r.keys[0]}#part`, ...r.keys.slice(1)] }]);
+  if (faults.repeatRow && q.dimensions.length === 1) {
+    const [first] = rows;
+    if (!first) return {};
+    // Tied rows with one click fill the first page; the real first row comes again on the second.
+    const fill = Array.from({ length: q.rowLimit - rows.length }, (_, i) => ({
+      ...first,
+      keys: [`https://example.org/tied/${i}`],
+      clicks: 1,
+      impressions: 1000,
+    }));
+    return { rows: q.startRow ? [first] : [...rows, ...fill], responseAggregationType: "byPage" };
   }
   return { rows: rows.slice(q.startRow ?? 0, (q.startRow ?? 0) + q.rowLimit), responseAggregationType: "byPage" };
 }
@@ -216,10 +238,7 @@ function aiAnswer(provider: string, set: string): Json {
       content: [
         {
           type: "text",
-          text: JSON.stringify({
-            text: "Clicks fell from {{previousClicks}} to {{currentClicks}} for this page. A different mix of searches could also explain the change.",
-            directions: { currentClicks: "down" },
-          }),
+          text: JSON.stringify({ cause: "query_mix" }),
         },
       ],
     };

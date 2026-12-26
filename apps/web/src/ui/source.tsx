@@ -13,6 +13,7 @@ export function Source({ source }: { source: ImportRow }) {
         <Tag>{source.coverage === "partial" ? "Partial coverage" : "Complete coverage"}</Tag>
         {age > 21 && <Tag tone="note">Last day is {age} days old</Tag>}
         {source.state === "superseded" && <Tag tone="note">Replaced by a newer revision</Tag>}
+        {source.state === "withdrawn" && <Tag tone="bad">Withdrawn, do not use</Tag>}
       </div>
       <details>
         <summary>Source details</summary>

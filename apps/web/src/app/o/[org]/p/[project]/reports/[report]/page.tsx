@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { getReport } from "@/server/ops/reports";
 import { found, projectPage } from "@/server/page";
-import { number, pathOf, When, words } from "@/ui/bits";
+import { number, pathOf, range, Tag, When, words } from "@/ui/bits";
 import { Form } from "@/ui/form";
 import { removeReport } from "../../../../../../actions";
 export const metadata = { title: "Report" };
@@ -9,6 +9,10 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
   const { t, project, base, canEdit, organization } = await projectPage(params);
   const r = await found(getReport(t, project.id, (await params).report));
   const { source, summary, pages, recommendations, reviews, notes, pagesIncluded } = r.body;
+  const [before, now] = [
+    range(String(source.previous_start), String(source.previous_end)),
+    range(String(source.current_start), String(source.current_end)),
+  ];
   const side = (s: { clicks: number } | null) => (s ? number(s.clicks) : "Unknown");
   return (
     <main id="content">
@@ -32,16 +36,22 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
         </div>
       </div>
       <p>
+        <strong>{now}</strong> compared with {before}. Import revision {String(source.revision)}.
+      </p>
+      <p>
         {number(summary.declines)} of {number(summary.pages)} pages lost clicks. {number(summary.excluded)} could not be compared.
       </p>
       <section>
         <h2>Decisions</h2>
         {reviews.length ? (
           reviews.map((v) => (
-            <article className="item" key={v.page}>
+            <article className="item" key={`${v.windowEnd} ${v.page} ${v.version}`}>
               <h3>
                 {pathOf(v.page)}: {words(v.decision)}
               </h3>
+              {v.windowEnd && v.windowEnd !== source.current_end && (
+                <p className="facts">Decided on earlier data: {range(v.windowStart, v.windowEnd)}</p>
+              )}
               <p>{v.reason}</p>
               <p className="facts">{v.observation}</p>
               <p>
@@ -61,16 +71,30 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
       </section>
       {recommendations.length > 0 && (
         <section>
-          <h2>Suggested next steps</h2>
+          <h2>Suggestions and what was decided</h2>
           {recommendations.map((x) => (
             <article className="item" key={x.page + x.title}>
-              <h3>{x.title}</h3>
+              <div className="row">
+                <h3>{x.title}</h3>
+                <Tag tone={x.decision === "accepted" ? "good" : undefined}>{x.decision ? words(x.decision) : "Not decided"}</Tag>
+              </div>
               <p>{pathOf(x.page)}</p>
               <p>{x.text}</p>
-              <p>
-                <strong>Next: </strong>
-                {x.next}
-              </p>
+              {x.otherCause && (
+                <p>
+                  <strong>Another possible cause, picked by an AI model from a fixed list: </strong>
+                  {x.otherCause}
+                </p>
+              )}
+              {x.decision === "dismissed" ? (
+                <p>Dismissed: {x.decisionReason}</p>
+              ) : (
+                <p>
+                  <strong>Next: </strong>
+                  {x.next}
+                </p>
+              )}
+              {x.missing.length > 0 && <p className="facts">Not available for this suggestion: {x.missing.join(", ")}.</p>}
             </article>
           ))}
         </section>
@@ -83,8 +107,8 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
             <thead>
               <tr>
                 <th>Page</th>
-                <th className="n">Clicks before</th>
-                <th className="n">Clicks now</th>
+                <th className="n">Clicks, {before}</th>
+                <th className="n">Clicks, {now}</th>
                 <th className="n">Lost</th>
                 <th>State</th>
               </tr>
@@ -119,8 +143,6 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
               </div>
             ),
           )}
-          <dt>Report checksum</dt>
-          <dd>{r.body_sha256}</dd>
         </dl>
       </section>
       {canEdit && (

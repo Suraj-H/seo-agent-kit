@@ -34,6 +34,9 @@ export const manifestSchema = z
     }
     if (days(m.exported) <= d)
       ctx.addIssue({ code: "custom", message: "The export date must be after the last day of the current window." });
+    // Fourteen hours cover every time zone, so today is accepted everywhere.
+    if (Date.parse(m.exported) > Date.now() + 14 * 3_600_000)
+      ctx.addIssue({ code: "custom", message: "The export date is in the future. Check the year in the periods file." });
   });
 
 export type ImportRow = {
@@ -52,7 +55,7 @@ export type ImportRow = {
   exported_on: string;
   source_revision: string;
   revision: number;
-  state: "staged" | "published" | "superseded" | "failed";
+  state: "staged" | "published" | "superseded" | "failed" | "withdrawn";
   notes: string[];
   created_at: Date;
   input_sha256: string;
@@ -134,6 +137,8 @@ export async function uploadImport(
   });
 }
 
+export const withdrawImport = (t: Tenant, id: string) => tenant(t, (db) => db.query("select app.withdraw_import($1)", [id]));
+
 export const listImports = (t: Tenant, project: string) =>
   tenant(t, (db) => many<ImportRow>(db, `select ${columns} from app.imports where project_id = $1 order by id desc limit 50`, [project]));
 
@@ -151,14 +156,15 @@ export async function findImport(
       ])
     : await many<ImportRow>(
         db,
-        `select ${columns} from app.imports where project_id = $1 and state = 'published' and source = any($2) order by current_end desc, id desc limit 1`,
+        `select ${columns} from app.imports where project_id = $1 and state = 'published' and source = any($2)
+         order by label = 'AUTHORISED' desc, current_end desc, id desc limit 1`,
         [project, sources],
       );
   if (id && !rows[0]) throw new AppError("not_found", "This item was not found.");
   return rows[0] ?? null;
 }
 
-type Side = { clicks: number; impressions: number; row: number } | null;
+export type Side = { clicks: number; impressions: number; row: number } | null;
 export type PageRow = {
   page: string;
   previous: Side;

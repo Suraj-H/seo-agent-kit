@@ -1,7 +1,8 @@
+import { EXPORT_ROWS } from "@/server/ops/reports";
 import { projectPage } from "@/server/page";
-import { Field } from "@/ui/bits";
+import { Field, number } from "@/ui/bits";
 import { Form } from "@/ui/form";
-import { deleteProject, setArchived } from "../../../../../actions";
+import { deleteProject, renameProject, setArchived } from "../../../../../actions";
 export const metadata = { title: "Project settings" };
 export default async function Page({ params }: { params: Promise<{ org: string; project: string }> }) {
   const { project, base, isOwner, organization } = await projectPage(params);
@@ -19,14 +20,25 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
         <h2>How long data is kept</h2>
         <p>
           Uploaded files are removed after 90 days, but their rows stay. AI answer text is removed after 180 days, but its counts stay.
-          Reports are kept for 180 days.
+          Reports are kept for 180 days. Page snapshots are the evidence for your reviews, so they stay until the project is deleted.
         </p>
       </section>
       {isOwner ? (
         <>
           <section>
+            <h2>Name</h2>
+            <Form action={renameProject.bind(null, ...bind)} submit="Save name" quiet>
+              <Field label="New name">
+                <input name="name" defaultValue={project.name} required maxLength={200} />
+              </Field>
+            </Form>
+          </section>
+          <section>
             <h2>Export</h2>
-            <p>Download the project’s data as one JSON file. Google access tokens and member identities are not in it.</p>
+            <p>
+              Download the project’s data as one JSON file. Google connections, the original uploaded files and member identities are not in
+              it. Each kind of data stops at {number(EXPORT_ROWS)} rows. The “truncated” list in the file names any kind that was cut.
+            </p>
             <p>
               <a className="button quiet" href={`${base}/settings/export`}>
                 Download project data

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub const RULES: &str = "content-rules-1";
+pub const RULES: &str = "content-rules-2";
 
 pub struct Finding {
     pub rule: &'static str,
@@ -76,9 +76,11 @@ pub fn inspect(page: &str, media_type: &str, complete: bool, body: &str) -> Insp
     }
     let html = Html::parse_document(body);
     let first = |css: &str| select(&html, css).into_iter().next();
-    let title = first("title").map(|e| tidy(&e.text().collect::<String>())).filter(|t| !t.is_empty());
+    let title = first("head > title").map(|e| tidy(&e.text().collect::<String>())).filter(|t| !t.is_empty());
     let description = first("meta[name='description' i]").and_then(|e| attribute(e, "content"));
-    let robots = first("meta[name='robots' i]").and_then(|e| attribute(e, "content"));
+    // Rules for all robots and for Google's own add up, and any one of them can block indexing.
+    let robots: Vec<String> = select(&html, "meta[name='robots' i], meta[name='googlebot' i]").into_iter().filter_map(|e| attribute(e, "content")).collect();
+    let robots = (!robots.is_empty()).then(|| robots.join(", "));
     let canonical = first("link[rel='canonical' i]").and_then(|e| attribute(e, "href"));
     let headings: Vec<(u8, String)> =
         select(&html, "h1, h2, h3, h4, h5, h6").into_iter().map(|e| (e.value().name().as_bytes()[1] - b'0', tidy(&e.text().collect::<String>()))).collect();
@@ -116,7 +118,7 @@ pub fn inspect(page: &str, media_type: &str, complete: bool, body: &str) -> Insp
         _ => add("indexing", "unknown", "The markup does not block indexing. Response headers were not supplied.".into()),
     }
     match canonical.as_deref().map(|c| resolve(page, c)) {
-        Some(Some(c)) if c == page => add("canonical", "pass", format!("Canonical address: {c}")),
+        Some(Some(c)) if resolve(page, page).as_ref() == Some(&c) => add("canonical", "pass", format!("Canonical address: {c}")),
         Some(Some(c)) => add("canonical", "attention", format!("The canonical address is a different page: {c}")),
         Some(None) => add("canonical", "attention", "The canonical address is not valid.".into()),
         None => add("canonical", "unknown", "No canonical address is declared in the markup.".into()),
@@ -170,24 +172,28 @@ fn schema_types(value: &Value) -> Vec<String> {
     }
 }
 
-fn visible_text(element: ElementRef<'_>, out: &mut String) {
+/// Walks the tree with a list instead of calling itself, because a page can be nested deeper than the stack.
+fn visible_text(root: ElementRef<'_>, out: &mut String) {
     const HIDDEN: [&str; 6] = ["script", "style", "noscript", "template", "svg", "iframe"];
     const INLINE: [&str; 14] = ["a", "abbr", "b", "code", "em", "i", "mark", "q", "small", "span", "strong", "sub", "sup", "time"];
-    for child in element.children() {
-        match child.value() {
+    // None marks the end of a block.
+    let mut waiting: Vec<_> = root.children().rev().map(Some).collect();
+    while let Some(next) = waiting.pop() {
+        let Some(node) = next else {
+            out.push('\n');
+            continue;
+        };
+        match node.value() {
             Node::Text(t) => out.push_str(&t.replace(['\n', '\r', '\t'], " ")),
             Node::Element(e) => {
-                let hidden = HIDDEN.contains(&e.name()) || e.attr("hidden").is_some() || e.attr("aria-hidden") == Some("true");
-                if let (false, Some(child)) = (hidden, ElementRef::wrap(child)) {
-                    let block = !INLINE.contains(&e.name());
-                    if block {
-                        out.push('\n');
-                    }
-                    visible_text(child, out);
-                    if block {
-                        out.push('\n');
-                    }
+                if HIDDEN.contains(&e.name()) || e.attr("hidden").is_some() || e.attr("aria-hidden") == Some("true") {
+                    continue;
                 }
+                if !INLINE.contains(&e.name()) {
+                    out.push('\n');
+                    waiting.push(None);
+                }
+                waiting.extend(node.children().rev().map(Some));
             }
             _ => {}
         }
@@ -227,6 +233,20 @@ mod tests {
             assert_eq!(result(&i, rule), "pass", "{rule}");
         }
         assert_eq!(result(&i, "heading_order"), "attention");
+    }
+
+    #[test]
+    fn a_page_nested_deeper_than_the_stack_is_read() {
+        let page = format!("{}deep", "<span>".repeat(150_000));
+        assert_eq!(inspect("https://example.org/", "text/html", true, &page).text, "deep");
+    }
+
+    #[test]
+    fn any_robots_tag_can_block_and_an_icon_title_is_not_the_page_title() {
+        let page = r#"<head><meta name="robots" content="index"><meta name="googlebot" content="noindex"><link rel="canonical" href="https://example.org/"></head>
+            <body><svg><title>Menu</title></svg></body>"#;
+        let i = inspect("https://example.org", "text/html", true, page);
+        assert_eq!([result(&i, "indexing"), result(&i, "title"), result(&i, "canonical")], ["attention", "attention", "pass"]);
     }
 
     #[test]

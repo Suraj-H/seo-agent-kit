@@ -56,7 +56,7 @@ try {
   const tests = spawn("pnpm", ["exec", "playwright", "test", ...process.argv.slice(2)], {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, E2E_URL: url, E2E_MAIL: mail, E2E_FIXTURES: fixtures.url },
+    env: { ...process.env, E2E_URL: url, E2E_MAIL: mail, E2E_FIXTURES: fixtures.url, E2E_DATABASE_URL: databaseUrl("postgres", database) },
   });
   code = await new Promise((done) => tests.on("exit", (c) => done(c ?? 1)));
 } finally {

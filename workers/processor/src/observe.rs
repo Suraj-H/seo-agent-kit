@@ -76,7 +76,8 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
         Reply::Json(StatusCode::TOO_MANY_REQUESTS, _) => {
             return undo_dispatch(pool, job, o.id, JobError::retry("rate_limited", "The provider's request limit is reached.", 60)).await;
         }
-        Reply::Json(status, _) if status.is_client_error() => {
+        // A 408 can come from a gateway after the provider took the request, so it is unclear, not refused.
+        Reply::Json(status, _) if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT => {
             return Err(JobError::permanent("provider_rejected", format!("The provider rejected the request (status {}).", status.as_u16())));
         }
         Reply::NotSent => return undo_dispatch(pool, job, o.id, JobError::retry("provider_unreachable", "The provider could not be reached.", 30)).await,
@@ -181,7 +182,7 @@ async fn save(pool: &PgPool, job: &Job, o: &Observation, live: bool, answer: Ans
             .bind(brand_id)
             .bind(presence.mentioned)
             .bind(presence.recommended)
-            .bind(presence.cited)
+            .bind((o.mode != "gemini_direct" && !answer.citations_unclear).then_some(presence.cited))
             .bind(presence.passage)
             .execute(&mut *tx)
             .await?;

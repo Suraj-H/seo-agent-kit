@@ -6,7 +6,7 @@ import { AppError } from "../errors";
 
 export type Role = "owner" | "editor" | "viewer";
 export type Organization = { id: string; name: string; role: Role };
-export type Project = { id: string; name: string; archived: boolean; deleting: boolean; site: string; origin: string };
+export type Project = { id: string; name: string; archived: boolean; deleting: boolean; stuck: boolean; site: string; origin: string };
 
 const name = z.string().trim().min(1, "Enter a name.").max(200);
 const email = z.email("Enter a valid email address.").trim().toLowerCase().max(320);
@@ -44,11 +44,19 @@ export const createOrganization = (user: User, input: { name: string }) =>
     async (db) => (await one<{ id: string }>(db, "select app.create_organization($1) id", [name.parse(input.name)])).id,
   );
 
+export const deleteOrganization = (t: Tenant, typedName: string) =>
+  tenant(t, async (db) => {
+    const found = await one<{ name: string }>(db, "select name from app.organizations where id = $1", [t.org]);
+    if (found.name !== typedName.trim()) throw new AppError("invalid", "Type the organisation name exactly to delete it.");
+    await db.query("select app.delete_organization()");
+  });
+
 export const listProjects = (t: Tenant) =>
   tenant(t, (db) =>
     many<Project>(
       db,
-      `select p.id, p.name, p.archived_at is not null archived, p.deletion_requested_at is not null deleting, s.id site, s.origin
+      `select p.id, p.name, p.archived_at is not null archived, p.deletion_requested_at is not null deleting,
+     p.deletion_requested_at is not null and not exists (select from app.jobs j where j.project_id = p.id and j.kind = 'delete_project' and j.status in ('queued', 'running')) stuck, s.id site, s.origin
    from app.projects p join lateral (select id, origin from app.sites where project_id = p.id order by created_at, id limit 1) s on true
    order by p.archived_at is not null, p.name, p.id`,
     ),
@@ -71,6 +79,15 @@ export const createProject = (t: Tenant, input: { name: string; origin: string }
     await db.query("insert into app.sites (organization_id, project_id, origin) values ($1, $2, $3)", [t.org, id, values.origin]);
     await audit(db, "project.create", id, id);
     return id;
+  });
+
+export const renameProject = (t: Tenant, project: string, newName: string) =>
+  tenant(t, async (db) => {
+    await one(db, "update app.projects set name = $2 where id = $1 and deletion_requested_at is null returning id", [
+      project,
+      name.parse(newName),
+    ]);
+    await audit(db, "project.rename", project, project);
   });
 
 export const setArchived = (t: Tenant, project: string, archived: boolean) =>
@@ -130,14 +147,13 @@ export const invite = (t: Tenant, input: { email: string; role: string }) =>
     await db.query("update app.invitations set revoked_at = now() where email = $1 and accepted_at is null and revoked_at is null", [
       values.email,
     ]);
-    await db.query("insert into app.invitations (organization_id, email, role, token_hash, invited_by) values ($1, $2, $3, $4, $5)", [
-      t.org,
-      values.email,
-      values.role,
-      createHash("sha256").update(token).digest(),
-      t.user.id,
-    ]);
-    await audit(db, "invitation.create", values.email);
+    const { id } = await one<{ id: string }>(
+      db,
+      "insert into app.invitations (organization_id, email, role, token_hash, invited_by) values ($1, $2, $3, $4, $5) returning id",
+      [t.org, values.email, values.role, createHash("sha256").update(token).digest(), t.user.id],
+    );
+    // The id, not the address: the log outlives an account that asked to be forgotten.
+    await audit(db, "invitation.create", id);
     return {
       token,
       email: values.email,

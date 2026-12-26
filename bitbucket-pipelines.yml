@@ -6,6 +6,9 @@ definitions:
   caches:
     cargo: /usr/local/cargo/registry
     pnpm: /root/.local/share/pnpm/store
+  services:
+    docker:
+      memory: 6144
   steps:
     - step: &check
         name: Check, build and synthesize
@@ -19,21 +22,41 @@ definitions:
           # PostgreSQL refuses to run as root, so the checks run as an ordinary user.
           - useradd -m ci && chown -R ci . /usr/local/cargo
           - su ci -c "export PATH=$PATH CARGO_HOME=/usr/local/cargo RUSTUP_HOME=$RUSTUP_HOME && pnpm local:up && pnpm check && pnpm build && pnpm infra:synth && pnpm local:down"
+    # ARM builders need the Standard or Premium plan. Limiting an environment to a branch needs Premium.
     - step: &images
         name: Build and push images
         deployment: dev-images
         oidc: true
         size: 2x
-        image: amazon/aws-cli:2.31.0
+        runtime:
+          cloud:
+            version: "3"
+            arch: arm
+        image: docker:28.1.1-cli
         services: [docker]
         script:
           - test -n "$AWS_PUSH_ROLE_ARN" && test -n "$AWS_ACCOUNT_ID"
+          - apk add --no-cache aws-cli
           - export AWS_REGION=ap-south-1 AWS_ROLE_ARN=$AWS_PUSH_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE=$(pwd)/web-identity-token
           - echo "$BITBUCKET_STEP_OIDC_TOKEN" > web-identity-token
           - REGISTRY=$AWS_ACCOUNT_ID.dkr.ecr.ap-south-1.amazonaws.com
           - aws ecr get-login-password | docker login --username AWS --password-stdin $REGISTRY
-          - for t in web worker migrate; do docker buildx build --platform linux/arm64 --target $t -t $REGISTRY/sak/$t:$BITBUCKET_COMMIT --push .; done
-          - rm web-identity-token
+          # Tags cannot be replaced, so a repeated run keeps the images that an earlier run already pushed.
+          - |
+            for t in web worker migrate; do
+              if ! aws ecr describe-images --repository-name sak/$t --image-ids imageTag=$BITBUCKET_COMMIT > /dev/null 2>&1; then
+                docker buildx build --platform linux/arm64 --provenance=false --target $t -t $REGISTRY/sak/$t:$BITBUCKET_COMMIT --push . || exit 1
+              fi
+            done
+          # Record these digests and findings with the release.
+          - |
+            for t in web worker migrate; do
+              aws ecr wait image-scan-complete --repository-name sak/$t --image-id imageTag=$BITBUCKET_COMMIT
+              aws ecr describe-images --repository-name sak/$t --image-ids imageTag=$BITBUCKET_COMMIT \
+                --query 'imageDetails[0].[repositoryName,imageDigest,imageScanFindingsSummary.findingSeverityCounts]' --output json
+            done
+        after-script:
+          - rm -f web-identity-token
 
 pipelines:
   default:

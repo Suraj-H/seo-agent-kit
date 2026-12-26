@@ -66,6 +66,13 @@ fn google_error(status: StatusCode, body: &Value) -> JobError {
     if status.is_server_error() {
         return JobError::retry("google_unavailable", "Google is temporarily unavailable.", 30);
     }
+    // The operator's mistake, such as a changed client secret. The customer's connection is fine and must stay active.
+    let disabled = ["accessNotConfigured", "SERVICE_DISABLED"];
+    let details = body.pointer("/error/details").and_then(Value::as_array);
+    let service_off = disabled.contains(&reason) || details.into_iter().flatten().any(|d| d["reason"].as_str().is_some_and(|r| disabled.contains(&r)));
+    if service_off || (!oauth.is_empty() && oauth != "invalid_grant") {
+        return JobError::permanent("google_setup", "This app's own Google settings were refused. Your connection is kept. Contact support.");
+    }
     if oauth == "invalid_grant" || status == StatusCode::UNAUTHORIZED {
         return JobError::permanent("google_access_revoked", "Google access was revoked or has expired. Connect again.");
     }
@@ -73,4 +80,24 @@ fn google_error(status: StatusCode, body: &Value) -> JobError {
         return JobError::permanent("google_access_lost", "This Google account can no longer read the property.");
     }
     JobError::permanent("google_refused", format!("Google refused the request (status {}).", status.as_u16()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_lost_customer_access_ends_a_connection() {
+        let code = |status: u16, body: Value| match google_error(StatusCode::from_u16(status).unwrap_or_default(), &body) {
+            JobError::Permanent { code, .. } | JobError::Retry { code, .. } => code,
+            _ => "other",
+        };
+        assert_eq!(code(401, json!({"error": "invalid_client"})), "google_setup");
+        assert_eq!(code(403, json!({"error": {"errors": [{"reason": "accessNotConfigured"}]}})), "google_setup");
+        assert_eq!(code(403, json!({"error": {"status": "PERMISSION_DENIED", "details": [{"reason": "SERVICE_DISABLED"}]}})), "google_setup");
+        assert_eq!(code(400, json!({"error": "invalid_grant"})), "google_access_revoked");
+        assert_eq!(code(403, json!({"error": {"errors": [{"reason": "forbidden"}]}})), "google_access_lost");
+        assert_eq!(code(403, json!({"error": {"errors": [{"reason": "quotaExceeded"}]}})), "google_quota");
+    }
 }

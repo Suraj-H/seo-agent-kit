@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { compareRuns, getRun, type Rate, shareOfVoice, type Trend, visibility } from "@/server/ops/visibility";
+import { compareRuns, getRun, type Metric, type Rate, shareOfVoice, type Trend, visibility } from "@/server/ops/visibility";
 import { found, projectPage } from "@/server/page";
 import { percent, Tag, When, words } from "@/ui/bits";
 import { Refresh } from "@/ui/form";
@@ -27,9 +27,25 @@ export default async function Page({
   const detail = await found(getRun(t, project.id, id));
   const { run, brands, metrics, observations } = detail;
   const earlier = (await visibility(t, project.id)).runs.filter((r) => r.created_at < run.created_at);
-  const before = other ?? earlier[0]?.id;
+  const before = (earlier.find((r) => r.id === other) ?? earlier[0])?.id;
   const compared = before ? compareRuns(await found(getRun(t, project.id, before)), detail) : null;
-  const providers = [...new Map(metrics.map((m) => [m.provider, m])).values()];
+  // One brand's rows are enough here, because each brand is checked in the same answers.
+  const providers = [...new Set(metrics.map((m) => m.provider))].map((provider) => {
+    const rows = metrics.filter((m) => m.provider === provider && m.brand_id === brands[0]?.id);
+    const sum = (pick: (m: Metric) => number) => rows.reduce((total, m) => total + pick(m), 0);
+    return {
+      provider,
+      counts: [
+        sum((m) => m.scheduled),
+        sum((m) => m.eligible),
+        sum((m) => m.excluded),
+        sum((m) => m.failed),
+        sum((m) => m.uncertain),
+        sum((m) => m.pending),
+      ],
+    };
+  });
+  const kinds = (["neutral", "branded"] as const).filter((k) => metrics.some((m) => m.kind === k));
   return (
     <main id="content">
       <div className="head">
@@ -67,7 +83,7 @@ export default async function Page({
               {providers.map((m) => (
                 <tr key={m.provider}>
                   <th scope="row">{names[m.provider]}</th>
-                  {[m.scheduled, m.eligible, m.excluded, m.failed, m.uncertain, m.pending].map((n, i) => (
+                  {m.counts.map((n, i) => (
                     <td className="n" key={["s", "e", "x", "f", "u", "p"][i]}>
                       {n}
                     </td>
@@ -87,6 +103,7 @@ export default async function Page({
               <tr>
                 <th>Brand</th>
                 <th>Provider</th>
+                <th>Prompts</th>
                 <th className="n">Mentioned</th>
                 <th className="n">Recommended</th>
                 <th className="n">Cited</th>
@@ -97,22 +114,29 @@ export default async function Page({
                 metrics
                   .filter((m) => m.brand_id === b.id)
                   .map((m) => (
-                    <tr key={b.id + m.mode}>
+                    <tr key={b.id + m.mode + m.kind}>
                       <th scope="row">{b.name}</th>
                       <td>{names[m.provider]}</td>
+                      <td>{m.kind === "branded" ? "Name a brand" : "Neutral"}</td>
                       <td className="n">{rate({ hits: m.mentions, of: m.eligible })}</td>
                       <td className="n">
                         {m.recommendation_known ? `${m.recommendations} of ${m.recommendation_known} clear` : "Unknown"}
                       </td>
-                      <td className="n">{m.mode === "gemini_direct" ? "No sources" : rate({ hits: m.citations, of: m.eligible })}</td>
+                      <td className="n">{m.mode === "gemini_direct" ? "No sources" : rate({ hits: m.citations, of: m.citation_known })}</td>
                     </tr>
                   )),
               )}
             </tbody>
           </table>
         </div>
+        {kinds.includes("branded") && (
+          <p className="facts">
+            A prompt that names a brand usually gets it back in the answer. Those prompts are listed apart, and they are left out of the
+            share and the change below.
+          </p>
+        )}
         <p>
-          Share of all tracked brand mentions:{" "}
+          Share of all tracked brand mentions, neutral prompts only:{" "}
           {brands
             .map((b) => {
               const s = shareOfVoice(metrics, b.id);
@@ -203,25 +227,30 @@ export default async function Page({
               )}
               <span className="facts">{o.actual_model ?? o.requested_model}</span>
             </div>
-            <p>{o.prompt}</p>
+            <p>
+              {o.prompt} {o.prompt_kind === "branded" && <Tag>Names a brand</Tag>}
+            </p>
             {o.exclusion && <p className="bad">{words(o.exclusion)}</p>}
             {o.answer && <pre className="copy">{o.answer}</pre>}
             {o.sources.length > 0 && (
               <ul>
-                {o.sources.map((s) => (
-                  <li key={s.kind + s.url}>
-                    <a href={s.url} rel="noreferrer noopener nofollow" target="_blank">
-                      {s.title ?? s.domain}
-                    </a>
-                    , {s.domain}, {s.kind === "cited" ? "cited in the answer" : "found but not cited"}
-                  </li>
-                ))}
+                {o.sources
+                  .filter((s) => s.kind === "cited" || !o.sources.some((c) => c.kind === "cited" && c.url === s.url))
+                  .map((s) => (
+                    <li key={s.kind + s.url}>
+                      <a href={s.url} rel="noreferrer noopener nofollow" target="_blank">
+                        {s.title ?? s.domain}
+                      </a>
+                      , {s.domain}, {s.kind === "cited" ? "cited in the answer" : "found in the search"}
+                    </li>
+                  ))}
               </ul>
             )}
             {o.extraction_version && (
               <p className="facts">
                 Brand rules: {o.extraction_version}. Search:{" "}
                 {o.search_status ? words(o.search_status).toLowerCase() : "not used by this mode"}.
+                {o.cost_micros !== null && ` Cost: $${(o.cost_micros / 1e6).toFixed(4)}.`}
               </p>
             )}
           </article>

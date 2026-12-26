@@ -34,7 +34,12 @@ export async function start(dataDir = mainDataDir, onPort = port): Promise<void>
   if (isRunning(pg_ctl, dataDir)) return;
   // Loopback TCP only. The Unix socket directory is disabled.
   const options = `-p ${onPort} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c shared_buffers=64MB -c max_wal_size=256MB`;
-  execFileSync(pg_ctl, ["-D", dataDir, "-l", join(localDir, `pg-${onPort}.log`), "-o", options, "-w", "start"], { stdio: "ignore" });
+  const log = join(localDir, `pg-${onPort}.log`);
+  try {
+    execFileSync(pg_ctl, ["-D", dataDir, "-l", log, "-o", options, "-w", "start"], { stdio: "ignore" });
+  } catch {
+    throw new Error(`PostgreSQL did not start on port ${onPort}. Another copy may use the port. The reason is at the end of ${log}`);
+  }
 }
 
 export async function stop(dataDir = mainDataDir): Promise<void> {

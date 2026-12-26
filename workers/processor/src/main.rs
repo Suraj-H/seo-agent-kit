@@ -98,6 +98,10 @@ async fn work(worker: &Arc<Worker>, mut stopping: watch::Receiver<bool>) {
             }
         }
         let Ok(slot) = Arc::clone(&slots).acquire_owned().await else { break };
+        // The stop signal can arrive while every slot is busy.
+        if *stopping.borrow() {
+            break;
+        }
         let wait = match lease::claim(&worker.pool, &worker.name, LEASE_SECONDS).await {
             Ok(Some(job)) => {
                 let worker = Arc::clone(worker);
@@ -168,6 +172,8 @@ async fn dispatch(worker: &Worker, job: &Job) -> JobResult {
         "explain" => explain::run(config, client, pool, job).await,
         "delete_project" => {
             let mut tx = job.begin(pool).await?;
+            // One statement removes everything. A large project needs longer than the normal limit.
+            sqlx::query("set local statement_timeout = 0").execute(&mut *tx).await?;
             sqlx::query("select app.purge_project()").execute(&mut *tx).await?;
             Ok(tx.commit().await?)
         }

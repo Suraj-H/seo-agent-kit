@@ -9,10 +9,9 @@ type Props = StackProps & {
   workspaceId: string;
   repositoryId: string;
   imagesEnvironmentId: string;
-  deployEnvironmentId: string;
 };
 
-/** Image repositories, and two short-lived Bitbucket roles: one may push images, one may deploy dev. No access keys. */
+/** Image repositories, and one short-lived Bitbucket role that may only push images. A person deploys. No access keys. */
 export class DeployIdentityStack extends Stack {
   constructor(scope: Construct, id: string, props: Props) {
     super(scope, id, props);
@@ -27,15 +26,10 @@ export class DeployIdentityStack extends Stack {
         StringEquals: { [`${issuer}:aud`]: `ari:cloud:bitbucket::workspace/${props.workspaceId}` },
         StringLike: { [`${issuer}:sub`]: subject },
       });
-    // Each role trusts one Bitbucket environment, so the image step cannot deploy. A step can name any environment that its
-    // branch may use, so both environments must be limited to the main branch and to admins. See docs/operations.md.
-    const subject = (environment: string) => `{${props.repositoryId}}:{${environment}}:*`;
+    // A step can name any environment that its branch may use, so this one must be limited to the main branch and to
+    // admins. Bitbucket offers those limits on the Premium plan only. See docs/operations.md.
     const push = new iam.Role(this, "PushImages", {
-      assumedBy: trust(subject(props.imagesEnvironmentId)),
-      maxSessionDuration: Duration.hours(1),
-    });
-    const deploy = new iam.Role(this, "DeployDev", {
-      assumedBy: trust(subject(props.deployEnvironmentId)),
+      assumedBy: trust(`{${props.repositoryId}}:{${props.imagesEnvironmentId}}:*`),
       maxSessionDuration: Duration.hours(1),
     });
     for (const [name, repositoryName] of Object.entries(repositories)) {
@@ -47,17 +41,8 @@ export class DeployIdentityStack extends Stack {
         lifecycleRules: [{ maxImageCount: 20 }],
       });
       repository.grantPullPush(push);
+      repository.grant(push, "ecr:DescribeImages", "ecr:DescribeImageScanFindings");
     }
-    // The CDK bootstrap roles hold the real permissions. This role may only assume them.
-    deploy.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ["sts:AssumeRole"],
-        resources: ["deploy", "file-publishing", "lookup"].map(
-          (r) => `arn:aws:iam::${this.account}:role/cdk-hnb659fds-${r}-role-${this.account}-${this.region}`,
-        ),
-      }),
-    );
     new CfnOutput(this, "PushRoleArn", { value: push.roleArn });
-    new CfnOutput(this, "DeployRoleArn", { value: deploy.roleArn });
   }
 }

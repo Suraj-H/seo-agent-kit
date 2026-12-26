@@ -4,7 +4,7 @@ import { day, Field, number, When, words } from "@/ui/bits";
 import { Form } from "@/ui/form";
 import { Tabs } from "@/ui/tabs";
 import { Top } from "@/ui/top";
-import { changeMember, invite, revokeInvitation } from "../../../actions";
+import { changeMember, deleteOrganization, invite, revokeInvitation } from "../../../actions";
 export const metadata = { title: "People and usage" };
 
 export default async function Page({ params }: { params: Promise<{ org: string }> }) {
@@ -135,6 +135,25 @@ export default async function Page({ params }: { params: Promise<{ org: string }
                 </tbody>
               </table>
             </div>
+          </section>
+        )}
+        {isOwner && (
+          <section>
+            <h2>Delete the organisation</h2>
+            <p>
+              Delete its projects first. This removes the organisation, its members, its usage record and its activity list for everyone. It
+              cannot be undone.
+            </p>
+            <Form
+              action={deleteOrganization.bind(null, organization.id)}
+              submit="Delete organisation"
+              danger
+              confirm="Delete this organisation for everyone?"
+            >
+              <Field label={`Type ${organization.name} to confirm`}>
+                <input name="name" autoComplete="off" required />
+              </Field>
+            </Form>
           </section>
         )}
       </main>

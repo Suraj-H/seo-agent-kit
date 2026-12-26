@@ -88,6 +88,12 @@ export async function uploadImport(org: string, project: string, _: S, data: For
     return result.job ? "Upload received. The rows are being checked." : "This exact file is already imported. Nothing changed.";
   });
 }
+export async function withdrawImport(org: string, id: string, _: S, _data: FormData) {
+  return act(async (user) => {
+    await imports.withdrawImport(on(user, org), id);
+    return "Import withdrawn.";
+  });
+}
 export async function connectGoogle(org: string, project: string, provider: google.Provider, _: S, _data: FormData) {
   return act(async (user) => redirect(await google.startConnect(on(user, org), project, provider)));
 }
@@ -222,6 +228,19 @@ export async function setArchived(org: string, project: string, archived: boolea
   return act(async (user) => {
     await workspace.setArchived(on(user, org), project, archived === true);
     return archived ? "Project archived. No new work will start." : "Project restored.";
+  });
+}
+export async function renameProject(org: string, project: string, _: S, data: FormData) {
+  return act(async (user) => {
+    await workspace.renameProject(on(user, org), project, text(data, "name"));
+    return "Name saved.";
+  });
+}
+export async function deleteOrganization(org: string, _: S, data: FormData) {
+  return act(async (user) => {
+    requireFresh(await actionUser());
+    await workspace.deleteOrganization(on(user, org), text(data, "name"));
+    redirect("/");
   });
 }
 export async function deleteProject(org: string, project: string, _: S, data: FormData) {

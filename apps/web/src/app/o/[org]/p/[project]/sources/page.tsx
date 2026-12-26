@@ -6,7 +6,7 @@ import { projectPage } from "@/server/page";
 import { Field, range, Tag, When, words } from "@/ui/bits";
 import { Form, Refresh } from "@/ui/form";
 import { sourceNames } from "@/ui/source";
-import { connectGoogle, controlJob, disconnect, selectProperty, syncNow, uploadImport } from "../../../../../actions";
+import { connectGoogle, controlJob, disconnect, selectProperty, syncNow, uploadImport, withdrawImport } from "../../../../../actions";
 export const metadata = { title: "Sources" };
 
 const jobNames: Record<string, string> = {
@@ -53,7 +53,14 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
       <Refresh active={jobs.some((j) => ["queued", "running"].includes(j.status) && j.run_after.getTime() < Date.now() + 60_000)} />
       <section>
         <h2>Google connections</h2>
-        <p>Access is read-only. It is separate from how you sign in here.</p>
+        <p>
+          Access is read-only. It is separate from how you sign in here. Disconnecting deletes our copy of the access. To end it at Google
+          too, remove this app in your{" "}
+          <a href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer noopener">
+            Google account permissions
+          </a>
+          .
+        </p>
         <div className="cols">
           {products.map(([provider, name, about]) => {
             const c = connections.find((x) => x.provider === provider);
@@ -198,7 +205,7 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                       </span>
                     </td>
                     <td>
-                      {i.source !== "ga4_api" && ["published", "superseded"].includes(i.state) ? (
+                      {i.source !== "ga4_api" && ["published", "superseded", "withdrawn"].includes(i.state) ? (
                         <Link href={`${base}?import=${i.id}`}>{range(i.current_start, i.current_end)}</Link>
                       ) : (
                         range(i.current_start, i.current_end)
@@ -213,7 +220,19 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                           {i.notes[0]}
                         </>
                       ) : i.state === "published" ? (
-                        <Tag tone="good">In use</Tag>
+                        <>
+                          <Tag tone="good">In use</Tag>
+                          {canEdit && (
+                            <Form
+                              action={withdrawImport.bind(null, organization.id, i.id)}
+                              submit="Withdraw"
+                              quiet
+                              confirm="Take this import out of use? Its rows and reviews stay readable. An earlier revision is used again if there is one."
+                            />
+                          )}
+                        </>
+                      ) : i.state === "withdrawn" ? (
+                        <Tag>Withdrawn</Tag>
                       ) : i.state === "superseded" ? (
                         <Tag>Replaced</Tag>
                       ) : (

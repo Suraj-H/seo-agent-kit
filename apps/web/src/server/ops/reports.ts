@@ -1,5 +1,4 @@
 import "server-only";
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { fill, templates } from "@/shared/recommend";
 import { audit, many, one, type Tenant, tenant, tenantSnapshot } from "../db";
@@ -8,7 +7,7 @@ import { findImport, type PageRow, pageRow, type Summary } from "./imports";
 import { recommendationsFor } from "./recommendations";
 
 export type ReportBody = {
-  format: "report-1";
+  format: "report-2";
   cutoff: string;
   source: Record<string, unknown>;
   summary: Summary;
@@ -22,9 +21,13 @@ export type ReportBody = {
     facts: Record<string, number>;
     missing: string[];
     decision: string | null;
+    decisionReason: string | null;
+    otherCause: string | null;
   }[];
   reviews: {
     page: string;
+    windowStart: string;
+    windowEnd: string;
     version: number;
     decision: string;
     reason: string;
@@ -36,7 +39,7 @@ export type ReportBody = {
   }[];
   notes: string[];
 };
-export type ReportRow = { id: string; title: string; cutoff: Date; expires_at: Date; body_sha256: string };
+export type ReportRow = { id: string; title: string; cutoff: Date; expires_at: Date };
 const PAGES = 200;
 
 /** Copies the evidence as it is now. Later imports or reviews never change a saved report. */
@@ -60,16 +63,18 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
     ).map(pageRow);
     const reviews = await many<ReportBody["reviews"][number]>(
       db,
-      `select r.page, v.version, v.decision, v.reason, v.alternative_explanation alternative, v.observation, p.published_at "publishedAt", o.result outcome, o.limitations
-       from app.reviews r join lateral (select * from app.review_versions where review_id = r.id order by version desc limit 1) v on true
+      `select r.page, i.current_start "windowStart", i.current_end "windowEnd", v.version, v.decision, v.reason, v.alternative_explanation alternative, v.observation, p.published_at "publishedAt", o.result outcome, o.limitations
+       from app.reviews r join app.imports i on i.id = r.import_id join lateral (select * from app.review_versions where review_id = r.id order by version desc limit 1) v on true
        left join lateral (select id, published_at from app.publications where review_id = r.id order by published_at desc limit 1) p on true
        left join lateral (select result, limitations from app.outcomes where publication_id = p.id order by id desc limit 1) o on true
-       where r.import_id = $1 order by r.page`,
-      [source.id],
+       -- Earlier decisions for the same dates, and earlier published edits, still matter to the reader.
+       where r.import_id = $1 or (r.project_id = $2 and i.current_end <= $3 and (p.id is not null or (i.previous_start, i.current_end) = ($4, $3)))
+       order by r.import_id = $1 desc, i.current_end desc, r.page limit ${PAGES}`,
+      [source.id, project, source.current_end, source.previous_start],
     );
     const { created_at: _, id, ...declared } = source;
     const body: ReportBody = {
-      format: "report-1",
+      format: "report-2",
       cutoff: new Date().toISOString(),
       source: { importId: id, ...declared },
       summary,
@@ -78,11 +83,13 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
       recommendations: (await recommendationsFor(db, source.id)).map((r) => ({
         page: r.page,
         title: templates[r.rule].title,
-        text: fill(r.explanation ?? templates[r.rule].text, r.facts),
+        text: fill(templates[r.rule].text, r.facts),
+        otherCause: r.explanation,
         next: templates[r.rule].next,
         facts: r.facts,
         missing: r.sources_missing,
         decision: r.decision,
+        decisionReason: r.decision_reason,
       })),
       reviews,
       notes: [
@@ -91,11 +98,10 @@ export const createReport = async (t: Tenant, project: string, raw: unknown) => 
         "A change after an edit does not prove that the edit caused it.",
       ],
     };
-    const json = JSON.stringify(body);
     const report = await one<{ id: string }>(
       db,
-      "insert into app.reports (organization_id, project_id, title, import_id, body, body_sha256, created_by) values ($1, $2, $3, $4, $5, $6, $7) returning id",
-      [t.org, project, v.title, source.id, json, createHash("sha256").update(json).digest("hex"), t.user.id],
+      "insert into app.reports (organization_id, project_id, title, import_id, body, created_by) values ($1, $2, $3, $4, $5, $6) returning id",
+      [t.org, project, v.title, source.id, JSON.stringify(body), t.user.id],
     );
     await audit(db, "report.create", report.id, project);
     return report.id;
@@ -106,7 +112,7 @@ export const listReports = (t: Tenant, project: string) =>
   tenant(t, (db) =>
     many<ReportRow>(
       db,
-      "select id, title, cutoff, expires_at, body_sha256 from app.reports where project_id = $1 and expires_at > now() order by id desc limit 100",
+      "select id, title, cutoff, expires_at from app.reports where project_id = $1 and expires_at > now() order by id desc limit 100",
       [project],
     ),
   );
@@ -114,7 +120,7 @@ export const getReport = (t: Tenant, project: string, id: string) =>
   tenant(t, (db) =>
     one<ReportRow & { body: ReportBody }>(
       db,
-      "select id, title, cutoff, expires_at, body_sha256, body from app.reports where project_id = $1 and id = $2 and expires_at > now()",
+      "select id, title, cutoff, expires_at, body from app.reports where project_id = $1 and id = $2 and expires_at > now()",
       [project, id],
     ),
   );
@@ -145,7 +151,12 @@ export function reportCsv(body: ReportBody): string {
     "ai_current_impressions",
     "click_loss",
     "status",
+    "previous_start",
+    "previous_end",
+    "current_start",
+    "current_end",
   ];
+  const dates = ["previous_start", "previous_end", "current_start", "current_end"].map((k) => String(body.source[k]));
   return [
     header,
     ...body.pages.map((p) => [
@@ -156,6 +167,7 @@ export function reportCsv(body: ReportBody): string {
       ...side(p.aiCurrent),
       p.loss,
       p.status,
+      ...dates,
     ]),
   ]
     .map((r) => r.map(csvCell).join(","))
@@ -187,7 +199,7 @@ const EXPORT_TABLES = [
   "recommendation_decisions",
   "reports",
 ] as const;
-const EXPORT_ROWS = 100_000;
+export const EXPORT_ROWS = 100_000;
 
 /** All of one project's business data for its owner. Credentials, job internals and other members' identities are left out. */
 export const exportProject = (t: Tenant, project: string) =>
@@ -200,7 +212,7 @@ export const exportProject = (t: Tenant, project: string) =>
     for (const table of EXPORT_TABLES) {
       const rows = await many<{ row: Record<string, unknown> }>(
         db,
-        `select to_jsonb(x) - array['organization_id', 'created_by', 'reviewed_by', 'recorded_by', 'decided_by', 'page_key', 'row_key'] row from app.${table} x where project_id = $1 limit ${EXPORT_ROWS + 1}`,
+        `select to_jsonb(x) - array['organization_id', 'created_by', 'reviewed_by', 'recorded_by', 'decided_by', 'page_key', 'row_key'] row from app.${table} x where project_id = $1 order by ctid limit ${EXPORT_ROWS + 1}`,
         [project],
       );
       if (rows.length > EXPORT_ROWS) truncated.push(table);

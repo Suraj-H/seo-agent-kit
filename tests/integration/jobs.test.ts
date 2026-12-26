@@ -138,6 +138,93 @@ test("archived projects start no work, and deletion cancels the queue first", as
   assert.equal((await db.admin("select 1 from app.deletion_tombstones where project_id = $1", [x.project])).rowCount, 1);
 });
 
+test("deleting a project stops work that is running and closes its reservation", async () => {
+  const zoe = person("zoe");
+  const x = await db.workspace(zoe, "Busy");
+  await db.admin("insert into app.subscriptions values ($1, 'team', 'active', now(), now() + interval '1 month')", [x.org]);
+  const { rows } = await db.as(zoe, x.org, (c) =>
+    c.query("insert into app.prompts (organization_id, project_id, text, kind) values ($1, $2, 'Which plan?', 'neutral') returning id", [
+      x.org,
+      x.project,
+    ]),
+  );
+  const brand = await db.as(zoe, x.org, (c) =>
+    c.query("insert into app.brands (organization_id, project_id, name, is_own) values ($1, $2, 'Acme', true) returning id", [
+      x.org,
+      x.project,
+    ]),
+  );
+  await db.as(zoe, x.org, (c) =>
+    c.query("select app.schedule_run($1, 'fixture', 'baseline', 'en-IN', $2, $3, $4)", [
+      x.project,
+      [rows[0].id],
+      [brand.rows[0].id],
+      JSON.stringify([{ provider: "openai", mode: "responses_web_search", model: "m" }]),
+    ]),
+  );
+  const running = (await claim()) as Claimed;
+  const remove = () => db.as(zoe, x.org, (c) => c.query("select app.request_project_deletion($1)", [x.project]));
+  await remove();
+  await assert.rejects(finish(running), code("SAK04"));
+  assert.deepEqual((await db.admin("select state from app.usage_reservations where organization_id = $1", [x.org])).rows, [
+    { state: "released" },
+  ]);
+  await assert.rejects(remove(), code("P0002"), "one deletion at a time");
+  await db.admin("update app.jobs set status = 'failed', finished_at = now() where project_id = $1 and kind = 'delete_project'", [
+    x.project,
+  ]);
+  await remove();
+  await under((await claim()) as Claimed, (c) => c.query("select app.purge_project()"));
+  assert.equal((await db.admin("select 1 from app.projects where id = $1", [x.project])).rowCount, 0);
+});
+
+test("two people can start runs in one organisation at the same time", async () => {
+  const x = await db.workspace(person("duo"), "Duo");
+  // Each transaction first writes a row that points at the organisation, then takes the organisation's usage lock.
+  const start = (id: string) =>
+    db.as(x.owner, x.org, async (c) => {
+      await c.query("insert into app.request_keys (organization_id, user_id, key, operation, input_sha256) values ($1, $2, $3, 'x', 'x')", [
+        x.org,
+        x.owner.id,
+        crypto.randomUUID(),
+      ]);
+      await c.query("select pg_sleep(0.2)");
+      await c.query("insert into app.projects (organization_id, name, created_by) values ($1, $2, 'x')", [x.org, id]);
+    });
+  await db.admin("insert into app.subscriptions values ($1, 'team', 'active', now(), now() + interval '1 month')", [x.org]);
+  const both = await Promise.allSettled([start("one"), start("two")]);
+  assert.deepEqual(
+    both.map((r) => r.status),
+    ["fulfilled", "fulfilled"],
+  );
+});
+
+test("a paid provider mode without an end date is not approved", async () => {
+  const x = await db.workspace(person("eve"), "No end");
+  await db.admin(
+    "update app.provider_modes set state = 'approved', may_collect = true, may_store = true, may_analyse = true, may_display = true, max_cost_micros = 1, expires_on = null where provider = 'openai'",
+  );
+  const as = (sql: string, v: unknown[]) => db.as(x.owner, x.org, (c) => c.query(sql, v));
+  const p = await as(
+    "insert into app.prompts (organization_id, project_id, text, kind) values ($1, $2, 'Which?', 'neutral') returning id",
+    [x.org, x.project],
+  );
+  const b = await as("insert into app.brands (organization_id, project_id, name, is_own) values ($1, $2, 'A', true) returning id", [
+    x.org,
+    x.project,
+  ]);
+  await assert.rejects(
+    as("select app.schedule_run($1, 'live', null, 'en-IN', $2, $3, $4)", [
+      x.project,
+      [p.rows[0].id],
+      [b.rows[0].id],
+      JSON.stringify([{ provider: "openai", mode: "responses_web_search", model: "m" }]),
+    ]),
+    code("SAK14"),
+  );
+  await db.admin("update app.provider_modes set state = 'pending' where provider = 'openai'");
+});
+
 test("restoring an archived project cannot pass the plan's project limit", async () => {
   const ray = person("ray");
   const x = await db.workspace(ray, "One");
@@ -187,7 +274,7 @@ test("choosing another property stops the running sync and makes the new one due
       [x.org, x.project, x.site],
     )
   ).rows[0];
-  const queue = () => db.pool("worker").query("select app.queue_due_syncs()");
+  const queue = () => db.pool("worker").query("select app.queue_due_syncs() n");
   const select = (to: string) => db.as(kai, x.org, (c) => c.query("select app.select_property($1, $2)", [id, to]));
   await queue();
   const old = (await claim()) as Claimed;
@@ -198,6 +285,12 @@ test("choosing another property stops the running sync and makes the new one due
   assert.equal((await db.admin("select last_synced_at from app.connections where id = $1", [id])).rows[0].last_synced_at, null);
   await queue();
   await finish((await claim()) as Claimed);
+  await db.admin("update app.connections set last_synced_at = now() where id = $1", [id]);
+  await select("a");
+  assert.equal((await queue()).rows[0].n, 1, "a finished sync of the earlier property does not delay the new one");
+  const next = (await claim()) as Claimed;
+  await db.admin("update app.jobs set status = 'cancelled', finished_at = now() where id = $1", [next.id]);
+  assert.equal((await queue()).rows[0].n, 0, "a sync that a person cancelled does not come back within the hour");
 });
 
 test("an import whose check was cancelled is closed, so the file can be sent again", async () => {
@@ -227,7 +320,7 @@ test("an import whose check was cancelled is closed, so the file can be sent aga
 test("every paid request is counted once, on the day it is sent, and is free only when it was refused", async () => {
   const pat = person("pat");
   const x = await db.workspace(pat, "Paid");
-  await db.admin("insert into app.subscriptions values ($1, 'team', 'active', now())", [x.org]);
+  await db.admin("insert into app.subscriptions values ($1, 'team', 'active', now(), now() + interval '1 month')", [x.org]);
   await db.admin(
     "update app.provider_modes set state = 'approved', may_collect = true, may_store = true, may_analyse = true, may_display = true, max_cost_micros = 100, expires_on = current_date + 1 where provider = 'anthropic'",
   );
@@ -326,18 +419,33 @@ test("only one of two parallel requests gets the last unit of a limit", async ()
   assert.deepEqual(usage.rows[0], { meter: "observations", used: "100", allowed: "100" });
 });
 
-test("billing events apply once and never move backwards", async () => {
+test("billing events apply once, never move backwards, and a lost one cannot keep a plan open", async () => {
   const x = await db.workspace(person("bill"), "Billing");
-  const event = (id: string, plan: string, state: string, at: string, body = id) =>
+  const later = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const event = (id: string, plan: string, state: string, at: string, body = id, paid = later) =>
     db
       .pool("web_app")
-      .query("select app.apply_billing_event($1, $2, 'change', $3, $4, $5, $6) r", [id, x.org, plan, state, at, Buffer.from(body)])
+      .query("select app.apply_billing_event($1, $2, 'change', $3, $4, $5, $6, $7) r", [
+        id,
+        x.org,
+        plan,
+        state,
+        at,
+        paid,
+        Buffer.from(body),
+      ])
       .then((r) => r.rows[0].r);
+  const plan = async () => (await db.admin("select (app.entitlements($1)).code", [x.org])).rows[0].code;
   assert.equal(await event("e2", "team", "active", "2026-12-02T00:00:00Z"), "applied");
   assert.equal(await event("e2", "team", "active", "2026-12-02T00:00:00Z"), "duplicate");
   await assert.rejects(event("e2", "trial", "active", "2026-12-02T00:00:00Z", "changed"), code("SAK05"));
   assert.equal(await event("e1", "trial", "cancelled", "2026-12-01T00:00:00Z"), "stale");
-  assert.equal((await db.admin("select (app.entitlements($1)).code", [x.org])).rows[0].code, "team");
-  assert.equal(await event("e3", "team", "cancelled", "2026-12-03T00:00:00Z"), "applied");
-  assert.equal((await db.admin("select (app.entitlements($1)).code", [x.org])).rows[0].code, "trial");
+  assert.equal(await plan(), "team");
+  assert.equal(await event("e3", "team", "cancelled", "2026-12-02T00:00:00Z"), "applied", "a cancellation wins in the same instant");
+  assert.equal(await plan(), "trial");
+  assert.equal(
+    await event("e4", "team", "active", "2026-12-04T00:00:00Z", "e4", new Date(Date.now() - 4 * 86_400_000).toISOString()),
+    "applied",
+  );
+  assert.equal(await plan(), "trial", "the paid time is over and no event extended it");
 });

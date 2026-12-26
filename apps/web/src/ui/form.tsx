@@ -36,6 +36,7 @@ export function Form({
   return (
     <form
       ref={form}
+      method="post"
       className={className ?? (children ? "stack" : "inline")}
       onSubmit={(event) => {
         event.preventDefault();

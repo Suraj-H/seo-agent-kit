@@ -4,7 +4,7 @@ Last updated 26 December 2026. Mode: BUILD LOCAL, chosen by Suraj. Branch `build
 
 ## Now
 
-Every ticket that needs no outside permission is built and tested on one Mac with synthetic data. No live integration is verified.
+Every ticket that needs no outside permission is built and tested on one Mac with synthetic data, except the parts listed in decision 0001 as not built. No live integration is verified.
 
 **Next action:** Suraj reviews the app locally and chooses the Google property. Then connect it in a live local setup and compare one sync with Google's own screens. See `blockers.md`.
 
@@ -12,56 +12,63 @@ Every ticket that needs no outside permission is built and tested on one Mac wit
 
 "Tested" means automated tests on local PostgreSQL 18. "Fixture" means the outside service was a local stand-in. Neither is proof of a live service.
 
-| Ticket | State | Evidence | Not proven |
-| --- | --- | --- | --- |
-| 00a Inventory | Done | The target was an empty repository | |
-| 00b Pilot | Kit check passed 16 of 16 | `python3 -B check.py` in `search-handoff` | The pilot itself, blocked on authorised data |
-| 01a Workspace | Tested | Clean copy run below | Docker Compose is replaced, see decision 0001 |
-| 01b Sign-in | Tested | `tests/e2e` | Real mail |
-| 02a, 02b Tenants | Tested | `isolation.test.ts` | |
-| 03a, 03b, 03c Imports, reviews, outcomes | Tested | `product.test.ts`, `tests/e2e` | Real exports |
-| 04a Worker | Tested | `jobs.test.ts`, `deployment.test.ts` | |
-| 04b, 04c Google | Fixture | `product.test.ts` | Live consent, quota and totals |
-| 05a Page content | Tested | `product.test.ts`, Rust tests | |
-| 05b Page crawler | Deferred | The brief needs shown demand first | |
-| 06a, 06b, 06c AI visibility | Fixture | `product.test.ts`, Rust tests | Every live provider mode. Brand rules against human labels. |
-| 07a, 07b Suggestions, reports | Tested, model wording is fixture | `product.test.ts` | Live model wording |
-| 08a Usage, export, deletion | Tested | `jobs.test.ts`, `product.test.ts` | |
-| 08b Billing | Local test events only | `jobs.test.ts` | Any vendor |
-| 09a CI and images | Written | Pipeline steps match the local commands | Images never built, pipeline never run |
-| 09b AWS templates | Offline synth and assertions pass | `pnpm infra:synth` | Any deployment |
-| 09c Dev release | Blocked | Needs approval, account and budget | |
+| Ticket                                   | State                             | Evidence                                                                                                                | Not proven                                                  |
+| ---------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| 00a Inventory                            | Done                              | The target was an empty repository, so there was no migration history and no failing case. No external action was taken |                                                             |
+| 00b Pilot                                | Kit check passed 16 of 16         | `python3 -B check.py` in `search-handoff`                                                                               | The pilot itself, blocked on authorised data                |
+| 01a Workspace                            | Tested                            | Clean copy run below                                                                                                    | Docker Compose is replaced, see decision 0001               |
+| 01b Sign-in                              | Tested                            | `tests/e2e`: expired, forged and foreign sessions, changed links, reset, sign-out                                       | Real mail                                                   |
+| 02a, 02b Tenants                         | Tested                            | `isolation.test.ts`                                                                                                     | Cancelling an invitation has no test                        |
+| 03a, 03b, 03c Imports, reviews, outcomes | Tested                            | `product.test.ts`, `tests/e2e`                                                                                          | Real exports                                                |
+| 04a Worker                               | Tested                            | `jobs.test.ts`, `deployment.test.ts`                                                                                    | A job longer than its 60 second lease has no test           |
+| 04b, 04c Google                          | Fixture                           | `product.test.ts`                                                                                                       | Live consent, quota and totals                              |
+| 05a Page content                         | Tested                            | `product.test.ts`, Rust tests                                                                                           |                                                             |
+| 05b Page crawler                         | Deferred                          | The brief needs shown demand first. Its policy and tests are not written either                                         | Suraj to accept, see decision 0001                          |
+| 06a, 06b, 06c AI visibility              | Fixture                           | `product.test.ts`, Rust tests                                                                                           | Every live provider mode. Brand rules against human labels. |
+| 07a, 07b Suggestions, reports            | Tested, model choice is fixture   | `product.test.ts`                                                                                                       | A live model                                                |
+| 08a Usage, export, deletion              | Tested                            | `jobs.test.ts`, `isolation.test.ts`, `product.test.ts`                                                                  | Deleting a project with millions of rows was not timed      |
+| 08b Billing                              | Local test events only            | `jobs.test.ts`, `billing.test.ts`                                                                                       | Any vendor                                                  |
+| 09a CI and images                        | Written                           | Pipeline steps match the local commands                                                                                 | Images never built, pipeline never run                      |
+| 09b AWS templates                        | Offline synth and assertions pass | `pnpm infra:synth`                                                                                                      | Any deployment                                              |
+| 09c Dev release                          | Blocked                           | Needs approval, account and budget                                                                                      |                                                             |
 
 ## Last full check
 
-A fresh clone of commit `9dd7df2`, 26 December 2026, on macOS with Node 22.19 and Rust 1.99:
+26 December 2026, 14:09 to 14:15 IST, in the main checkout on macOS with Node 22.19 and Rust 1.99, after the fixes of the phase review. The local database was upgraded from `0008` to `0010` with its data in place.
 
-| Command | Result |
-| --- | --- |
-| `pnpm install --frozen-lockfile`, `pnpm local:up`, `pnpm db:migrate` | Passed |
-| `pnpm check` | Passed in 91 s: 20 Rust, 6 unit and 55 integration tests |
-| `pnpm build` | Passed in 67 s |
-| `pnpm test:e2e` | 10 of 10 in Chrome |
-| `pnpm infra:synth` | 6 of 6, templates written offline |
-| `pnpm restore:rehearse` | Passed on a small synthetic database |
-| `pnpm measure` | 50,000 rows imported in 1.8 s with the debug worker. Weekly review query p50 69 ms, p95 72 ms. |
-| `pnpm dev` | Health check and sign-in page answer |
+| Command                 | Result                                                                                         |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `pnpm check`            | Passed in 37 s: 28 Rust, 7 unit and 69 integration tests                                       |
+| `pnpm build`            | Passed                                                                                         |
+| `pnpm test:e2e`         | 13 of 13 in Chrome, 1.1 minutes                                                                |
+| `pnpm infra:synth`      | 8 of 8, templates written offline                                                              |
+| `pnpm restore:rehearse` | Passed on a small synthetic database, now with a deleted organisation and account              |
+| `pnpm measure`          | 50,000 rows imported in 1.7 s with the debug worker. Weekly review query p50 70 ms, p95 85 ms. |
+
+The last run from a fresh clone was at commit `9dd7df2`, before these fixes. It passed.
+
+Chrome on this Mac closes itself about 30 seconds after it starts, because of its own updater. Each browser test therefore starts its own Chrome.
 
 On Suraj's Mac a hook stops servers that Claude started when its turn ends. If tests fail with `ECONNREFUSED 127.0.0.1:54329`, run `pnpm local:up` again.
 
-## Independent review
+## Independent reviews
 
-A separate read-only review on 26 December found 15 problems: 1 high, 10 medium, 4 low, and no access between tenants. All 15 are fixed in commit `9dd7df2` and migration `0009_review_fixes.sql`. The most important ones:
+**Security review, 26 December.** 15 problems: 1 high, 10 medium, 4 low, and no access between tenants. All fixed in `9dd7df2` and migration `0009`.
 
-- Repeated model-wording requests could pass the cost limits. It was not reachable, because no provider is approved.
-- An unclear or cancelled paid request could be recorded as free.
-- Better Auth's own delete address skipped the last-owner check.
-- A crafted sign-in link could send a person to another site after sign-in.
-- A cancelled import blocked the same file for good.
-- Changing the Google property during a sync could publish the old property's data.
-- "I cannot recommend X" counted as a recommendation.
+**Phase review, 26 December.** Six read-only reviewers, one or two phases each, compared `9dd7df2` with the tickets. They reported 57 points. Each was checked against the code. 55 are fixed with migration `0010` and the commit that adds this text. Two are left as they are and recorded: Google history before the last 56 days, and the project export that is held in memory.
 
-The fixes have tests, but a second independent review of them was not done.
+| Phases | Most important problem found                                                                                                  | Now                                                                            |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| 00, 01 | An expired sign-up link could not be replaced, although the app said a new one was sent                                       | A new link is sent, and a password reset also proves the address               |
+| 02, 08 | An only owner could not delete the organisation or the account. Two people starting work at once could block each other       | Both work. Deletion also stops running work and removes the address everywhere |
+| 03, 07 | The result of an edit could not be recorded from any Google sync                                                              | The reviewed window is used as "before". Reports show dates and decisions      |
+| 04     | A late day at Google would have looked like a loss on every page                                                              | Windows end on Google's newest final day                                       |
+| 05, 06 | One deeply nested upload could stop the worker for everyone. Some brand names were missed and some refusals counted as praise | Pages are read without that limit. Unclear wording is "unknown"                |
+| 09     | The first deployment could not have finished, and the image step could not have built                                         | A first-deploy switch, an ARM build step and new alarms. None of it has run    |
+
+While testing the fixes, one more problem was found and fixed: a click on "Sign in" before the page's script had loaded put the email and password in the address.
+
+These fixes have tests, but nobody has reviewed them independently.
 
 ## Resume
 

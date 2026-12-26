@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { PageRow } from "@/server/ops/imports";
-import { getPageReview } from "@/server/ops/reviews";
+import { getPageReview, type Measurement } from "@/server/ops/reviews";
 import { found, projectPage } from "@/server/page";
 import { day, Field, number, pathOf, percent, range, Tag, When, words } from "@/ui/bits";
 import { Form } from "@/ui/form";
@@ -40,6 +40,37 @@ const Counts = ({ name, a, b }: { name: string; a: PageRow["previous"]; b: PageR
     </td>
   </tr>
 );
+/** The chosen measure for the edited page and the pages that did not change. */
+const Measured = ({ m }: { m: Measurement }) => {
+  const value = (s: PageRow["previous"]) =>
+    !s ? "Unknown" : m.measure === "ctr" ? percent(s.clicks, s.impressions) : `${number(s.clicks)} clicks`;
+  return (
+    <div className="scroll">
+      <table>
+        <caption>{words(m.measure)}, the measure chosen at approval</caption>
+        <thead>
+          <tr>
+            <th>Page</th>
+            <th>{range(m.before.start, m.before.end)}</th>
+            <th>{range(m.after.start, m.after.end)}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {m.pages.map((p, i) => (
+            <tr key={p.page}>
+              <td className="url">
+                {pathOf(p.page)}
+                {i > 0 && <span className="facts"> comparison</span>}
+              </td>
+              <td>{value(p.before)}</td>
+              <td>{value(p.after)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
 const results = {
   improved: "Improved",
   declined: "Declined",
@@ -225,13 +256,11 @@ export default async function Page({
                   <Field label="Proposed edit">
                     <textarea name="proposedEdit" defaultValue={latest?.proposed_edit ?? ""} maxLength={5000} />
                   </Field>
-                  <Field label="Main measure">
+                  <Field label="Main measure" hint="The result is checked against this measure.">
                     <select name="measure" defaultValue={latest?.measure ?? ""}>
                       <option value="">Not chosen</option>
                       <option value="clicks">Clicks</option>
                       <option value="ctr">CTR</option>
-                      <option value="sessions">Google organic sessions</option>
-                      <option value="key_events">Key events</option>
                     </select>
                   </Field>
                   <Field label="Guardrail" hint="What must not get worse.">
@@ -274,6 +303,12 @@ export default async function Page({
             <section>
               <h2>Record the result</h2>
               <p>A change after an edit does not prove that the edit caused it.</p>
+              {!r.followUps.length && (
+                <p className="facts">
+                  No import can show a direction yet. One is offered here when its current window starts after the publication date and a
+                  comparable window ends before it.
+                </p>
+              )}
               <Form action={recordOutcome.bind(null, ...bind)} submit="Record result">
                 <input type="hidden" name="publicationId" value={publication.id} />
                 <Field label="Follow-up import">
@@ -310,13 +345,7 @@ export default async function Page({
                   <h3>Result: {results[o.result]}</h3>
                   <When at={o.recorded_at} />
                 </div>
-                {o.measured && (
-                  <p>
-                    Follow-up window: {o.measured.current ? `${number(o.measured.current.clicks)} clicks` : "unknown"}. Window before the
-                    edit: {o.measured.previous ? `${number(o.measured.previous.clicks)} clicks` : "unknown"}. Both are from the follow-up
-                    import.
-                  </p>
-                )}
+                {o.measured && <Measured m={o.measured} />}
                 <p>{o.limitations}</p>
               </article>
             ))}
@@ -327,6 +356,11 @@ export default async function Page({
                   <When at={p.published_at} />, {p.content_version}
                 </p>
                 {p.note && <p>{p.note}</p>}
+                {p.before_approval && (
+                  <p className="notice">
+                    This edit went live before its approval was saved. The measure may have been chosen after the numbers were known.
+                  </p>
+                )}
               </article>
             ))}
             {r.versions.map((v) => (
@@ -368,6 +402,7 @@ export default async function Page({
                   <p className="facts">
                     Measure: {words(v.measure)}. Guardrail: {v.guardrail?.replace(/\.$/, "")}. Follow up on{" "}
                     {v.follow_up_on ? day(v.follow_up_on) : "no date"}.
+                    {v.comparison_pages.length > 0 && ` Compare with ${v.comparison_pages.map(pathOf).join(", ")}.`}
                   </p>
                 )}
                 <details>
@@ -377,6 +412,22 @@ export default async function Page({
               </article>
             ))}
           </section>
+          {r.earlier.length > 0 && (
+            <section>
+              <h2>Decisions from other dates</h2>
+              <ul>
+                {r.earlier.map((e) => (
+                  <li key={e.import_id}>
+                    <Link href={`${base}/review?import=${e.import_id}&page=${encodeURIComponent(page)}`}>
+                      {range(e.current_start, e.current_end)}
+                    </Link>
+                    : {words(e.decision).toLowerCase()}
+                    {e.result && `, result: ${results[e.result]?.toLowerCase()}`}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       </div>
     </main>

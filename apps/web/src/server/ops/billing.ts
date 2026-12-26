@@ -12,6 +12,8 @@ const event = z.strictObject({
   plan: z.enum(["trial", "team"]),
   status: z.enum(["active", "past_due", "cancelled"]),
   occurredAt: z.iso.datetime({ offset: true }),
+  /** The plan ends by itself shortly after this, so a lost cancellation cannot keep it open. */
+  paidThrough: z.iso.datetime({ offset: true }),
 });
 
 /**
@@ -26,13 +28,14 @@ export async function receiveBillingEvent(body: Buffer, signature: string | null
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new AppError("forbidden", "The signature is not valid.");
   const e = event.parse(JSON.parse(body.toString("utf8")));
   try {
-    const { rows } = await pool("app").query("select app.apply_billing_event($1, $2, $3, $4, $5, $6, $7) result", [
+    const { rows } = await pool("app").query("select app.apply_billing_event($1, $2, $3, $4, $5, $6, $7, $8) result", [
       e.id,
       e.organizationId,
       e.type,
       e.plan,
       e.status,
       e.occurredAt,
+      e.paidThrough,
       body,
     ]);
     return rows[0].result as string;

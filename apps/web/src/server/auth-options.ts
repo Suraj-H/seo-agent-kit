@@ -32,7 +32,8 @@ export function authOptions(sendMail: (mail: AuthMail) => Promise<void>) {
     },
     session: {
       expiresIn: 7 * 24 * 60 * 60,
-      updateAge: 24 * 60 * 60,
+      // A fixed week. The cookie cannot be renewed while a page renders, so a longer row would only outlive it.
+      disableSessionRefresh: true,
       freshAge: 15 * 60,
       // Every request reads the session row, so revocation takes effect immediately.
       cookieCache: { enabled: false },

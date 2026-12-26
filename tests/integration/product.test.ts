@@ -73,6 +73,26 @@ const upload = async (manifest = periods, csv = pages) => {
   return { ...result, end: result.job ? await jobEnds(db, result.job) : null };
 };
 
+test("two people who send the same new file at the same time create one import", async () => {
+  const send = () => ops.imports.uploadImport(t, w.project, periods, Buffer.from(pages));
+  const both = await Promise.all([send(), send()]);
+  assert.equal(both[0].id, both[1].id);
+  assert.equal(both.filter((r) => r.job).length, 1);
+  await jobEnds(db, both.find((r) => r.job)!.job!);
+  await ops.imports.withdrawImport(t, both[0].id);
+  assert.equal(await ops.imports.compare(t, w.project), null, "a withdrawn import is not the default source");
+});
+
+test("a file from the future or without rows is refused", async () => {
+  const later = periods.replaceAll("2026", "2037");
+  const m = JSON.parse(later);
+  const add = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+  // Same weekday in both windows, so only the year is wrong.
+  const wrongYear = JSON.stringify({ ...m, current: [add(m.previous[0], 28), add(m.previous[1], 28)], exported: "2037-12-31" });
+  await assert.rejects(ops.imports.uploadImport(t, w.project, wrongYear, Buffer.from(pages)), /future/);
+  await assert.rejects(ops.imports.uploadImport(t, w.project, periods, Buffer.from("")), kind("invalid"));
+});
+
 test("the demo import gives exactly the kit's expected result", async () => {
   const { id, end } = await upload();
   assert.equal(end?.status, "succeeded");
@@ -123,7 +143,7 @@ test("a correction replaces the visible revision, and a bad file does not", asyn
   assert.equal((await ops.imports.compare(t, w.project))!.source.id, fixed.id);
   const back = await upload();
   assert.equal((await ops.imports.compare(t, w.project))!.source.id, back.id, "returning to the first content is a new revision");
-  assert.equal((await stateOf(back.id)).revision, 4);
+  assert.equal((await stateOf(back.id)).revision, 5);
 });
 
 test("a file for another site, zone or window is refused before it is stored", async () => {
@@ -235,6 +255,7 @@ test("a review goes from hold to publication to an honest outcome", async () => 
     page.versions.map((v) => v.decision),
     ["approve_edit", "hold"],
   );
+  assert.equal(page.publications[0]!.before_approval, true, "the test edit is dated before its approval");
   assert.match(page.versions[0]!.observation, /100 clicks from 1000 impressions \(source row 2\)/);
   assert.equal(page.outcomes[0]!.result, "insufficient_evidence");
   await assert.rejects(
@@ -257,7 +278,12 @@ test("question coverage counts only reviewed evidence", async () => {
   const [q1, q2] = [await ask("How long is a session?"), await ask("How often should I rest?")];
   await ask("Is it free?");
   await ops.content.answerQuestion(t, w.project, { questionId: q1, snapshotId: full, status: "missing" });
-  await ops.content.answerQuestion(t, w.project, { questionId: q2, snapshotId: full, status: "covered", passage: "Rest one day." });
+  await ops.content.answerQuestion(t, w.project, {
+    questionId: q2,
+    snapshotId: full,
+    status: "covered",
+    passage: "Guide\r\nRest one day.",
+  });
   assert.deepEqual(ops.content.coverage(await ops.content.listQuestions(t, w.project)), {
     covered: 1,
     partial: 0,
@@ -325,6 +351,25 @@ test("an unchanged sync adds no revision and a corrected one does", async () => 
   assert.deepEqual([corrected.rows[0]!.loss, corrected.source.revision], [40, 2]);
 });
 
+test("a sync ends on Google's newest final day, repairs repeated rows and explains what it left out", async () => {
+  const day = (back: number) => new Date(Date.now() - back * 86_400_000).toISOString().slice(0, 10);
+  fixtures.set({ lastDay: day(6), fragment: true });
+  await sync("gsc");
+  const late = (await ops.imports.listImports(t, w.project))[0]!;
+  assert.equal(late.current_end, day(6), "a window must not include days without data");
+  assert.match(late.notes.join(), /final data up to/);
+  assert.match(late.notes.join(), /cannot be one page/);
+  const totals = (await ops.imports.propertyTotals(t, late.id))!;
+  assert.equal(totals.filter((d) => d.scope === "overall").length, 56);
+  await ops.imports.withdrawImport(t, late.id);
+  fixtures.set({ repeatRow: true, guideClicks: 61, lastDay: day(7) });
+  assert.equal((await sync("gsc")).status, "succeeded");
+  const paged = (await ops.imports.listImports(t, w.project))[0]!;
+  assert.match(paged.notes.join(), /Google repeated/);
+  await ops.imports.withdrawImport(t, paged.id);
+  fixtures.set({});
+});
+
 test("Analytics sessions stay whole next to several queries", async () => {
   await connect("ga4");
   await ops.google.selectProperty(t, w.project, (await property("ga4"))!.id, "properties/1000");
@@ -356,6 +401,23 @@ test("quota, outage and lost access keep the last good data", async () => {
   assert.ok(Number(waiting.wait) > 800);
   assert.equal((await ops.imports.compare(t, w.project))!.source.id, id);
   await ops.ws.controlJob(t, job, "cancel");
+  fixtures.set({ setup: true });
+  assert.equal((await sync("gsc")).error_code, "google_setup");
+  assert.equal((await property("gsc"))!.state, "active", "the operator's mistake does not end the customer's connection");
+  fixtures.set({ unavailable: 1 });
+  const down = await ops.google.syncNow(t, w.project, c);
+  await until(
+    "the outage",
+    async () => (await db.admin("select 1 from app.jobs where id = $1 and error_code = 'google_unavailable'", [down])).rowCount,
+  );
+  await ops.ws.controlJob(t, down, "cancel");
+  fixtures.set({ accessLost: true });
+  assert.equal((await sync("gsc")).error_code, "google_access_lost");
+  assert.equal((await property("gsc"))!.state, "reconnect_needed");
+  fixtures.set({ subject: "google-user-2" });
+  await connect("gsc");
+  assert.equal((await property("gsc"))!.property, null, "another Google account starts the choice again");
+  await ops.google.selectProperty(t, w.project, c, "sc-domain:example.org");
   fixtures.set({ revoked: true });
   assert.equal((await sync("gsc")).error_code, "google_access_revoked");
   assert.equal((await property("gsc"))!.state, "reconnect_needed");
@@ -401,7 +463,13 @@ async function runSet(fixtureSet: string, modes = Object.keys(ops.vis.models)) {
   return ops.vis.getRun(t, w.project, id);
 }
 const ownMetric = (r: Awaited<ReturnType<typeof runSet>>, provider: string) => {
-  const { mode: _m, brand_id: _b, provider: _p, ...m } = r.metrics.find((x) => x.provider === provider && x.brand_id === r.brands[0]!.id)!;
+  const {
+    mode: _m,
+    brand_id: _b,
+    provider: _p,
+    kind: _k,
+    ...m
+  } = r.metrics.find((x) => x.provider === provider && x.kind === "neutral" && x.brand_id === r.brands[0]!.id)!;
   return m;
 };
 
@@ -421,6 +489,7 @@ test("AI answers are counted once each, and a pooled trend is withheld after an 
     recommendations: 1,
     recommendation_known: 1,
     citations: 1,
+    citation_known: 1,
   });
   assert.equal(ownMetric(base, "anthropic").citations, 0, "a retrieved page is not a citation");
   assert.equal(ownMetric(base, "google").mentions, 0, "model thoughts are not part of the answer");
@@ -431,7 +500,46 @@ test("AI answers are counted once each, and a pooled trend is withheld after an 
   assert.equal(compared.trends.find((x) => x.provider === "openai")!.withheld, null);
   assert.ok(compared.trends.find((x) => x.provider === "perplexity")!.withheld);
   assert.ok(compared.pooled.every((p) => p.withheld));
-  assert.ok(ops.vis.compareRuns(base, await runSet("baseline")).pooled.every((p) => !p.withheld));
+  const again = await runSet("baseline");
+  assert.ok(ops.vis.compareRuns(base, again).pooled.every((p) => !p.withheld));
+  const changed = (over: Partial<(typeof again.observations)[0]>) =>
+    ops.vis
+      .compareRuns(base, { ...again, observations: again.observations.map((o) => ({ ...o, ...over })) })
+      .trends.every((x) => x.withheld);
+  assert.ok(changed({ actual_model: "newer" }), "another model is not a trend");
+  assert.ok(changed({ extraction_version: "newer" }), "neither is another way of reading the answers");
+  assert.equal(ownMetric(base, "google").citation_known, 0, "a mode without sources has no citation rate");
+});
+
+test("a prompt that names a brand never lifts the share of voice or the trend", async () => {
+  const share = (r: Awaited<ReturnType<typeof runSet>>) => ops.vis.shareOfVoice(r.metrics, r.brands[0]!.id);
+  const before = await runSet("baseline");
+  await ops.vis.addPrompt(t, w.project, { text: "Is Example Run any good?", kind: "branded" });
+  const after = await runSet("baseline");
+  assert.equal(after.observations.length, before.observations.length * 2);
+  assert.deepEqual(share(after), share(before));
+  const branded = (await ops.vis.visibility(t, w.project)).prompts.find((p) => p.kind === "branded")!;
+  await ops.vis.retire(t, w.project, "prompts", branded.id);
+});
+
+test("a provider that limits requests is asked again later, without a charge", async () => {
+  const v = await ops.vis.visibility(t, w.project);
+  const { id } = await ops.vis.scheduleRun(t, w.project, {
+    requestKey: key(),
+    locale: "en-IN",
+    fixtureSet: "limited",
+    prompts: v.prompts.map((p) => p.id),
+    brands: v.brands.map((b) => b.id),
+    modes: ["openai/responses_web_search"],
+  });
+  const [o] = (await ops.vis.getRun(t, w.project, id)).observations;
+  const job = await until(
+    "the wait",
+    async () => (await db.admin("select id, status from app.jobs where dedupe_key = $1 and error_code = 'rate_limited'", [o!.id])).rows[0],
+  );
+  assert.equal(job.status, "queued");
+  await ops.ws.controlJob(t, job.id, "cancel");
+  assert.equal((await db.admin("select state from app.usage_reservations where key = $1", [o!.id])).rows[0].state, "released");
 });
 
 test("failed searches, unreadable replies and unclear charges are never counted as answers", async () => {
@@ -465,29 +573,45 @@ test("live, disabled and unknown provider modes are refused by the database", as
   await assert.rejects(schedule("fixture", "openai", "unknown"), { code: "SAK14" });
 });
 
-test("recommendations use recorded facts, and checked model wording is optional", async () => {
+test("recommendations use recorded facts, follow new ones, and take only a listed cause from a model", async () => {
   const source = (await ops.imports.compare(t, w.project))!.source;
   assert.ok((await ops.recs.refreshRecommendations(t, w.project, source.id)) > 0);
   assert.equal(await ops.recs.refreshRecommendations(t, w.project, source.id), 0);
-  const top = (await ops.recs.listRecommendations(t, w.project)).items[0]!;
+  const list = () => ops.recs.listRecommendations(t, source.id);
+  const top = (await list())[0]!;
+  assert.ok(top.sources_missing.length === 0 || top.sources_missing.every((m) => m.length > 0));
   assert.deepEqual([top.page, top.rule, top.facts.missingAnswers], [guide, "answer_gap", 1]);
   await ops.recs.requestWording(t, w.project, top.id);
-  const worded = await until("the wording", async () =>
-    (await ops.recs.listRecommendations(t, w.project)).items.find((r) => r.id === top.id && r.explanation_source === "model"),
-  );
-  assert.match(worded.explanation!, /\{\{previousClicks\}\}/);
+  const worded = await until("the wording", async () => (await list()).find((r) => r.id === top.id && r.explanation_source === "model"));
+  assert.equal(worded.explanation, "The mix of searches that show this page may have changed.");
   await assert.rejects(
     ops.recs.decideRecommendation(stranger, other.project, { id: top.id, decision: "accepted", reason: "x" }),
     kind("not_found"),
   );
   await ops.recs.decideRecommendation(t, w.project, { id: top.id, decision: "dismissed", reason: "Seasonal." });
+  // The reviewer finds the answer after all. The old suggestion must not stay beside the new one.
+  const question = (await ops.content.listQuestions(t, w.project)).find((q) => q.status === "missing")!;
+  const mark = (status: string, passage = "") =>
+    ops.content.answerQuestion(t, w.project, { questionId: question.id, snapshotId: question.snapshot_id, status, passage });
+  await mark("covered", "Rest one day.");
+  await ops.recs.refreshRecommendations(t, w.project, source.id);
+  const now = (await list()).filter((r) => r.page === guide);
+  assert.deepEqual([now.length, now[0]!.rule === "answer_gap", now[0]!.decision], [1, false, null]);
+  await ops.recs.decideRecommendation(t, w.project, { id: now[0]!.id, decision: "dismissed", reason: "Seasonal." });
+  await ops.recs.refreshRecommendations(t, w.project, source.id);
+  assert.equal((await list()).find((r) => r.page === guide)!.decision, "dismissed", "unchanged facts keep their decision");
 });
 
 test("a saved report stays the same after new data arrives", async () => {
   const source = (await ops.imports.compare(t, w.project))!.source;
   const id = await ops.reports.createReport(t, w.project, { title: "Weekly", importId: source.id });
   const saved = await ops.reports.getReport(t, w.project, id);
-  assert.equal(saved.body.recommendations[0]!.decision, "dismissed");
+  assert.equal(saved.body.recommendations.find((r) => r.page === guide)!.decision, "dismissed");
+  assert.ok(
+    saved.body.reviews.some((r) => r.page === guide && r.publishedAt),
+    "an edit from earlier data is still in the report",
+  );
+  assert.match(ops.reports.reportCsv(saved.body).split("\r\n")[1]!, new RegExp(`${source.current_start},${source.current_end}$`));
   await upload(periods, pages.replace("guide,70,1000", "guide,71,1000"));
   assert.deepEqual((await ops.reports.getReport(t, w.project, id)).body, saved.body);
   await assert.rejects(ops.reports.getReport(stranger, w.project, id), kind("not_found"));
@@ -496,32 +620,64 @@ test("a saved report stays the same after new data arrives", async () => {
   for (const secret of ["sealed", w.owner.id, "fixture-refresh"]) assert.ok(!exported.includes(secret), secret);
 });
 
-test("an outcome compares two windows of the follow-up import, and needs both", async () => {
-  const later = JSON.stringify({
-    ...JSON.parse(periods),
-    previous: ["2026-11-23", "2026-11-29"],
-    current: ["2026-12-07", "2026-12-13"],
-    exported: "2026-12-17",
-  });
+test("an outcome compares the chosen measure before and after the publication", async () => {
+  // Weekly windows that touch, which is what every sync and most exports look like.
+  const manifest = (previous: string[], current: string[], exported: string) =>
+    JSON.stringify({ ...JSON.parse(periods), previous, current, exported });
   const saved = await db.admin(
     "select p.id, r.import_id from app.publications p join app.reviews r on r.id = p.review_id where p.project_id = $1 and r.page = $2",
     [w.project, guide],
   );
-  const outcome = (followUpImportId: string) =>
+  const { id: publication, import_id: reviewed } = saved.rows[0];
+  const outcome = (followUpImportId: string, result: string) =>
     ops.reviews.recordOutcome(t, w.project, {
       requestKey: key(),
-      publicationId: saved.rows[0].id,
+      publicationId: publication,
       followUpImportId,
-      result: "declined",
-      limitations: "One week only.",
+      result,
+      limitations: "One week.",
     });
-  const partial = await upload(later, pages.replace(/^previous,overall,https:\/\/example\.org\/guide,.*\n/m, ""));
-  assert.equal(partial.end?.status, "succeeded");
-  await assert.rejects(outcome(partial.id), kind("invalid"), "a missing window cannot show a direction");
-  const full = await upload(later, pages.replace("guide,100,1000", "guide,20,200").replace("guide,70,1000", "guide,15,200"));
-  await outcome(full.id);
-  const { outcomes } = await ops.reviews.getPageReview(t, w.project, saved.rows[0].import_id, guide);
-  assert.deepEqual([outcomes[0]!.measured?.previous?.clicks, outcomes[0]!.measured?.current?.clicks], [20, 15]);
+  const open = async () => (await ops.reviews.weeklyReviews(t, w.project, reviewed, [guide])).open.filter((e) => e.page === guide);
+  assert.deepEqual(
+    [(await open()).length, (await open())[0]?.result],
+    [1, "insufficient_evidence"],
+    "an unclear result keeps the edit open",
+  );
+
+  const same = JSON.parse(periods) as { current: [string, string] };
+  const add = (d: string, n: number) => new Date(Date.parse(d) + n * 86_400_000).toISOString().slice(0, 10);
+  const length = (Date.parse(same.current[1]) - Date.parse(same.current[0])) / 86_400_000 + 1;
+  // The publication is moved between the reviewed window and the next one, in a week that the two windows of the follow-up share.
+  await db.admin(
+    "update app.publications set published_at = ($2::date + 1)::timestamp at time zone 'America/Los_Angeles' + interval '12 hours' where id = $1",
+    [publication, same.current[1]],
+  );
+  const previous = [add(same.current[1], 1), add(same.current[1], length)];
+  const current = [add(previous[1]!, 1), add(previous[1]!, length)];
+  // The future-date check is not what this test is about.
+  const realNow = Date.now;
+  Date.now = () => Date.parse(add(current[1]!, 3));
+  try {
+    const gone = await upload(
+      manifest(previous, current, add(current[1]!, 2)),
+      pages.replace(/^current,overall,https:\/\/example\.org\/guide,.*\n/m, ""),
+    );
+    assert.equal(gone.end?.status, "succeeded");
+    await assert.rejects(outcome(gone.id, "declined"), kind("invalid"), "a missing row cannot show a direction");
+    const full = await upload(manifest(previous, current, add(current[1]!, 2)), pages.replace("guide,70,1000", "guide,55,1000"));
+    assert.ok((await ops.reviews.getPageReview(t, w.project, reviewed, guide)).followUps.some((f) => f.id === full.id));
+    await assert.rejects(outcome(full.id, "improved"), /did not move that way/);
+    await outcome(full.id, "declined");
+    const { outcomes } = await ops.reviews.getPageReview(t, w.project, reviewed, guide);
+    const m = outcomes[0]!.measured!;
+    assert.deepEqual([m.pages[0]!.before?.clicks, m.pages[0]!.after?.clicks], [70, 55], "the reviewed window is the one before the edit");
+    assert.deepEqual([m.before.end, m.after.start], [same.current[1], current[0]]);
+    assert.equal((await open()).length, 0);
+    const next = await ops.reviews.getPageReview(t, w.project, full.id, guide);
+    assert.deepEqual([next.versions.length, next.earlier.find((e) => e.import_id === reviewed)?.result], [0, "declined"]);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test("answers that may not be exported stay out, and old answer text is removed everywhere", async () => {

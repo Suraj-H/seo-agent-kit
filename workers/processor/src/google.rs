@@ -14,9 +14,12 @@ use url::Url;
 use uuid::Uuid;
 
 const PAGE_SIZE: usize = 25_000;
-/// Search Console exposes at most 50,000 rows per search type, so two pages reach the limit.
+/// Our own limit on one request: the 50,000 rows with the most clicks. A note says so when it is reached.
 const MAX_PAGES: usize = 2;
-const GA4_PAGE_SIZE: usize = 100_000;
+/// Small enough that a page of long addresses stays under the reply limit in http.rs.
+const GA4_PAGE_SIZE: usize = 25_000;
+/// How far back to look for the newest final day. It covers both windows even when a small site has quiet weeks.
+const LOOK_BACK_DAYS: u64 = 400;
 
 #[derive(FromRow)]
 struct Connection {
@@ -35,9 +38,8 @@ struct Windows {
 }
 
 impl Windows {
-    /// Two adjacent 28-day windows, so weekdays match. The last three days are still changing at Google.
-    fn ending_before(today: NaiveDate) -> Self {
-        let end = today - Days::new(3);
+    /// Two adjacent 28-day windows, so weekdays match.
+    fn ending(end: NaiveDate) -> Self {
         let back = |days| end - Days::new(days);
         Self { previous: (back(55), back(28)), current: (back(27), end) }
     }
@@ -163,11 +165,20 @@ struct Batch {
 
 impl Batch {
     /// Google may return equal rows in any order. A fixed order gives the same data the same digest.
-    fn sort(&mut self) {
+    /// For the same reason a row on the edge of a page can come twice, and then another one is missing.
+    fn tidy(&mut self) {
         self.pages.sort_by(|a, b| (a.period, a.scope, &a.page).cmp(&(b.period, b.scope, &b.page)));
         self.queries.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
         self.totals.sort_unstable();
         self.sessions.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let before = self.pages.len() + self.queries.len() + self.sessions.len();
+        self.pages.dedup_by(|a, b| (a.period, a.scope, &a.page) == (b.period, b.scope, &b.page));
+        self.queries.dedup_by(|a, b| (a.0, &a.1, &a.2) == (b.0, &b.1, &b.2));
+        self.sessions.dedup_by(|a, b| (a.0, &a.1) == (b.0, &b.1));
+        let repeated = before - self.pages.len() - self.queries.len() - self.sessions.len();
+        if repeated > 0 {
+            self.notes.push(format!("Google repeated {repeated} rows between reply pages, so as many others may be missing."));
+        }
     }
 }
 
@@ -180,9 +191,28 @@ fn whole(value: &Value) -> JobResult<i64> {
     }
 }
 
+/// One row for each day that has final data.
+async fn daily(
+    client: &Client,
+    endpoint: &str,
+    token: &str,
+    scope: &'static str,
+    (start, end): (NaiveDate, NaiveDate),
+) -> JobResult<Vec<(NaiveDate, &'static str, i64, i64)>> {
+    let body = json!({"startDate": start, "endDate": end, "type": "web", "scope": scope, "dataState": "final",
+        "dimensions": ["date"], "aggregationType": "byProperty", "rowLimit": 1000});
+    let reply = http::google(client.post(endpoint).bearer_auth(token).json(&body)).await?;
+    let mut days = Vec::new();
+    for row in reply["rows"].as_array().into_iter().flatten() {
+        let day = row.pointer("/keys/0").and_then(Value::as_str).and_then(|d| d.parse().ok());
+        let day = day.ok_or_else(|| JobError::permanent("unexpected_data", "Google returned a day that is not a date."))?;
+        days.push((day, scope, whole(&row["clicks"])?, whole(&row["impressions"])?));
+    }
+    Ok(days)
+}
+
 async fn search_console(config: &Config, client: &Client, token: &str, property: &str, origin: &str) -> JobResult<Batch> {
     let pacific = Utc::now().with_timezone(&chrono_tz::America::Los_Angeles).date_naive();
-    let windows = Windows::ending_before(pacific);
     let site = Url::parse(origin).map_err(|_| JobError::permanent("bad_site", "The site address is not valid."))?.origin();
     let endpoint = format!("{}/sites/{}/searchAnalytics/query", config.endpoints.search_console, utf8_percent_encode(property, NON_ALPHANUMERIC));
     let only_site = format!("^{}/", origin.replace('.', "\\."));
@@ -193,11 +223,24 @@ async fn search_console(config: &Config, client: &Client, token: &str, property:
         time_zone: "America/Los_Angeles".into(),
         ..Batch::default()
     };
+    // Totals are a separate request without page grouping, for the whole property. They also show the newest final day.
+    // A window that ends on a later day would be short, and every page would seem to lose clicks.
+    let newest = pacific - Days::new(3);
+    let overall = daily(client, &endpoint, token, "overall", (newest - Days::new(LOOK_BACK_DAYS), newest)).await?;
+    let Some(last) = overall.iter().map(|t| t.0).max() else {
+        return Err(JobError::permanent("no_rows", "Google returned no final days for this property. The last good data is kept."));
+    };
+    let windows = Windows::ending(last);
+    if last < newest {
+        batch.notes.push(format!("Google has final data up to {last}, so the windows end on that day."));
+    }
+    batch.totals.extend(overall.into_iter().filter(|t| t.0 >= windows.previous.0));
     let ai_available = windows.previous.0 >= AI_REPORTING_START;
     if !ai_available {
         batch.notes.push("Google AI rows are left out because the earlier window starts before 18 May 2026.".into());
     }
     let mut row_number = 0i32;
+    let mut unusable = 0;
     for (period, (start, end)) in windows.each() {
         for (scope, wanted, dimensions) in
             [("overall", true, vec!["page"]), ("generativeAi", ai_available, vec!["page"]), ("overall", true, vec!["page", "query"])]
@@ -220,6 +263,7 @@ async fn search_console(config: &Config, client: &Client, token: &str, property:
                     match (keys.as_slice(), dimensions.len()) {
                         ([page], 1) => {
                             if check_page(page, &site).is_err() {
+                                unusable += 1;
                                 continue;
                             }
                             row_number += 1;
@@ -239,22 +283,21 @@ async fn search_console(config: &Config, client: &Client, token: &str, property:
                 }
             }
             if !complete {
-                batch.notes.push(format!("Google's row limit was reached for the {period} window ({}).", dimensions.join(" and ")));
+                batch.notes.push(format!(
+                    "Only the {} rows with the most clicks were read for the {period} window ({scope}, {}).",
+                    PAGE_SIZE * MAX_PAGES,
+                    dimensions.join(" and ")
+                ));
             }
         }
     }
-    // Totals are a separate request without page grouping, for the whole property.
-    for (scope, wanted) in [("overall", true), ("generativeAi", ai_available)] {
-        if !wanted {
-            continue;
-        }
-        let body = json!({"startDate": windows.previous.0, "endDate": windows.current.1, "type": "web", "scope": scope,
-            "dataState": "final", "dimensions": ["date"], "aggregationType": "byProperty", "rowLimit": 100});
-        let reply = http::google(client.post(&endpoint).bearer_auth(token).json(&body)).await?;
-        for row in reply["rows"].as_array().into_iter().flatten() {
-            let day = row.pointer("/keys/0").and_then(Value::as_str).and_then(|d| d.parse().ok());
-            let day = day.ok_or_else(|| JobError::permanent("unexpected_data", "Google returned a day that is not a date."))?;
-            batch.totals.push((day, scope, whole(&row["clicks"])?, whole(&row["impressions"])?));
+    if unusable > 0 {
+        batch.notes.push(format!("{unusable} rows had an address that cannot be one page, such as one with a # part, and are left out."));
+    }
+    if ai_available {
+        batch.totals.extend(daily(client, &endpoint, token, "generativeAi", (windows.previous.0, windows.current.1)).await?);
+        if !batch.pages.iter().any(|p| p.scope == "generativeAi") {
+            batch.notes.push("Google returned no AI rows for these windows. That means unknown, not zero.".into());
         }
     }
     batch.windows = Some(windows);
@@ -263,7 +306,7 @@ async fn search_console(config: &Config, client: &Client, token: &str, property:
 
 async fn analytics(config: &Config, client: &Client, token: &str, property: &str, origin: &str) -> JobResult<Batch> {
     let pacific = Utc::now().with_timezone(&chrono_tz::America::Los_Angeles).date_naive();
-    let windows = Windows::ending_before(pacific);
+    let windows = Windows::ending(pacific - Days::new(3));
     let site = Url::parse(origin).map_err(|_| JobError::permanent("bad_site", "The site address is not valid."))?;
     let host = site.host_str().unwrap_or_default();
     let equals = |field: &str, value: &str| json!({"filter": {"fieldName": field, "stringFilter": {"matchType": "EXACT", "value": value}}});
@@ -322,7 +365,7 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
 }
 
 async fn store(config: &Config, pool: &PgPool, job: &Job, connection: &Connection, property: &str, mut batch: Batch) -> JobResult {
-    batch.sort();
+    batch.tidy();
     let Some(windows) = &batch.windows else {
         return Err(JobError::permanent("bad_job", "The sync has no dates."));
     };
@@ -439,7 +482,7 @@ mod tests {
 
     #[test]
     fn windows_are_equal_adjacent_and_start_on_the_same_weekday() {
-        let w = Windows::ending_before("2026-12-02".parse().unwrap());
+        let w = Windows::ending("2026-11-29".parse().unwrap());
         assert_eq!(w.current, ("2026-11-02".parse().unwrap(), "2026-11-29".parse().unwrap()));
         assert_eq!(w.previous, ("2026-10-05".parse().unwrap(), "2026-11-01".parse().unwrap()));
         assert_eq!(w.previous.0.weekday(), w.current.0.weekday());
@@ -450,10 +493,11 @@ mod tests {
         let row = |page: &str| PageFact { period: "current", scope: "overall", page: page.into(), clicks: 5, impressions: 9, position: None, source_row: 1 };
         let pages = |names: [&str; 2]| {
             let mut batch = Batch { pages: names.map(row).into(), ..Batch::default() };
-            batch.sort();
+            batch.tidy();
             batch.pages.into_iter().map(|p| p.page).collect::<Vec<_>>()
         };
         assert_eq!(pages(["a", "b"]), pages(["b", "a"]));
+        assert_eq!(pages(["a", "a"]), ["a"], "a repeated row is kept once");
     }
 
     #[test]

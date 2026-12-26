@@ -3,8 +3,9 @@ import { env } from "@/server/env";
 import { fixtureSets, models, visibility } from "@/server/ops/visibility";
 import { usage } from "@/server/ops/workspace";
 import { projectPage } from "@/server/page";
-import { Field, number, Tag, When, words } from "@/ui/bits";
+import { Field, Tag, When, words } from "@/ui/bits";
 import { Form, Refresh } from "@/ui/form";
+import { RunCost } from "@/ui/run-cost";
 import { addBrand, addPrompt, retire, scheduleRun } from "../../../../../actions";
 export const metadata = { title: "AI visibility" };
 
@@ -13,7 +14,10 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
   const [{ modes, brands, prompts, runs }, { meters }] = await Promise.all([visibility(t, project.id), usage(t)]);
   const live = env().INTEGRATION_MODE === "live";
   const bind = [organization.id, project.id] as const;
-  const meter = meters.find((m) => m.meter === "observations");
+  const left = (name: string) => {
+    const meter = meters.find((m) => m.meter === name);
+    return meter ? Math.max(0, meter.allowed - meter.used) : 0;
+  };
   const usable = modes.filter((m) => `${m.provider}/${m.mode}` in models && (live ? m.state === "approved" : m.state !== "disabled"));
   return (
     <main id="content">
@@ -96,7 +100,10 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                     </label>
                   ))}
                 </fieldset>
-                <Field label="Language and country">
+                <Field
+                  label="Language and country"
+                  hint="Providers get the country only, and Gemini gets neither. Write the prompt in the language you want."
+                >
                   <input name="locale" defaultValue="en-IN" pattern="[a-z]{2}-[A-Z]{2}" required />
                 </Field>
                 {!live && (
@@ -110,11 +117,13 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                     </select>
                   </Field>
                 )}
-                <p>
-                  Each prompt and provider pair uses one observation.{" "}
-                  {meter && `${number(meter.used)} of ${number(meter.allowed)} are used this month.`}{" "}
-                  {live ? "Live calls also reserve their highest possible cost first." : "Synthetic runs cost nothing."}
-                </p>
+                <RunCost
+                  prompts={prompts.length}
+                  modes={usable.map((m) => ({ value: `${m.provider}/${m.mode}`, micros: live ? (m.max_cost_micros ?? 0) : 0 }))}
+                  observationsLeft={left("observations")}
+                  microsLeft={left("provider_cost_micros")}
+                  live={live}
+                />
               </Form>
             </details>
           ) : (

@@ -14,6 +14,14 @@ function create() {
   const options = authOptions(sendMail);
   return betterAuth({
     ...options,
+    emailAndPassword: {
+      ...options.emailAndPassword,
+      // The reset link was opened from this address, so it proves the address as well as a verification link does. Without
+      // this, someone who signs up with another person's address first would lock that person out.
+      onPasswordReset: async ({ user }) => {
+        await pool("auth").query('update "user" set "emailVerified" = true where id = $1', [user.id]);
+      },
+    },
     user: {
       deleteUser: {
         enabled: true,

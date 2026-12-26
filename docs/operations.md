@@ -17,34 +17,69 @@ Prices are from the AWS public price files on 26 December 2026, for 730 hours. T
 | Secrets, encryption key, logs, alarms       | not read from a price file                             | about 6              |
 | **Total**                                   |                                                        | **about 110 to 115** |
 
-The NAT gateway is the largest item. It costs the same when nobody uses dev.
+The NAT gateway is the largest item. It costs the same when nobody uses dev. Not in the table: the Bitbucket plan and its build minutes, stored images at about USD 0.10 per GB, and backups larger than the database.
 
 ## First dev deployment
 
-1. Agree the account, cost, host name, certificate and end date.
-2. In Bitbucket, create two deployment environments, `dev-images` and `dev`. Limit both to the `main` branch and to admins. Without this limit, anyone who can push a branch can take the roles. Then deploy `SakDeployIdentity` with the real workspace, repository and environment ids.
-3. Build the images with the `build-dev-images` pipeline. Note the three digests.
-4. Run `cdk diff` with every `-c` value from `infra/cdk/app.ts`. Read replacements, permissions and network rules. Then deploy `SakDev`.
-5. Fill `WebKeys` and `WorkerKeys` in Secrets Manager. Use `openssl rand -base64 32` for each key. `TOKEN_KEY` must be the same in both.
-6. Run the command in the `MigrateCommand` output once. Then start the web and worker services again.
-7. Check `/api/health`, sign-up, two separate organisations, the demo import and one alarm email.
+Preconditions: Suraj's approval, the Bitbucket **Premium** plan (only it can limit an environment to a branch and to admins; ARM builds need Standard or Premium), a Google OAuth client, and a certificate in ap-south-1. Every command below runs in `infra/cdk`. `-c ...` stands for every value listed in `app.ts`.
+
+1. Agree the account, cost, host name, alarm address and end date.
+2. Once per account: `pnpm exec cdk bootstrap aws://ACCOUNT/ap-south-1`. It creates the roles and the bucket that CDK deploys with.
+3. In Bitbucket, create the environment `dev-images`. Limit it to the `main` branch and to admins, then push a test branch that names it and check that the step is refused. Without that limit, anyone who can push a branch can push images. Then `pnpm exec cdk deploy SakDeployIdentity -c ...`.
+4. Run the `build-dev-images` pipeline. Record the commit, the three digests and the scan findings that it prints. Do not go on with a critical finding.
+5. `pnpm exec cdk diff SakDev -c ...`. Read replacements, permissions and network rules. Then `pnpm exec cdk deploy SakDev -c firstDeploy=true -c ...`. This starts no service, because the secrets and tables do not exist yet. The `WebDown` and `WorkerStopped` alarms are expected until step 8.
+6. Confirm the alarm subscription in the email from AWS. Fill `WebKeys` and `WorkerKeys` in Secrets Manager. Use `openssl rand -base64 32` for each key. `TOKEN_KEY` must be the same in both.
+7. Run the command in the `MigrateCommand` output. It returns before the task ends, so wait with `aws ecs wait tasks-stopped`, then check that `aws ecs describe-tasks` shows exit code 0 and that the log ends with "is up to date".
+8. Point the host name at `BalancerAddress` in DNS. Deploy again without `firstDeploy`.
+9. Check `/api/health`, sign-up, two separate organisations and the demo import. Stop the web service once and check that an alarm email arrives.
 
 Sign-up needs a mail provider, and none is chosen. Until then, a deployed app cannot send verification links. See the blockers.
 
+## Later releases
+
+New code must not start before its tables exist, and the health check cannot see that.
+
+1. Deploy with the new `migrateDigest` and the old web and worker digests. Run the migration as in step 7 above.
+2. Deploy with the new web and worker digests.
+
 ## Roll back
 
-Deploy the previous three digests. Migrations only add, so the earlier release keeps working. Do not run a reverse migration. A failed service deployment rolls back by itself.
+A failed service deployment rolls back by itself. To go back by hand, deploy the previous web and worker digests. Never run a reverse migration.
+
+Before each release, check whether the previous release can run on the new tables, and write the answer here. A migration that replaces a function or drops a column can break it.
+
+| Migration | Can the release before it run on it?                                                                                                   |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `0009`    | Yes, except AI wording for suggestions, which would record a wrong cost. No provider is approved, so this cannot happen today.         |
+| `0010`    | No. Reports, billing events and run metrics changed. Fix forward, or restore. This is safe only because nothing has been deployed yet. |
+
+## Operator commands
+
+The database has no public address, so these run in the migration task. Take `MigrateCommand` and add an override with the wanted arguments:
+
+```
+--overrides '{"containerOverrides":[{"name":"migrate","command":["node_modules/.bin/tsx","scripts/operator.ts","deletions"]}]}'
+```
+
+| Arguments                         | What it does                                                               |
+| --------------------------------- | -------------------------------------------------------------------------- |
+| `deletions`                       | Prints the deleted projects, accounts and organisations as JSON in the log |
+| `reapply-deletions` `<that JSON>` | Deletes them again in a restored database                                  |
+| `settle` `<key>` `<micros>`       | Closes an unclear charge, in millionths of a dollar. 0 means not charged.  |
 
 ## Restore
 
-1. In the current database, save the list: `select project_id from app.deletion_tombstones`.
-2. Restore the snapshot to a new, isolated instance. Keep the worker stopped, so no request leaves.
-3. As `app_owner`, run `select app.reapply_deletions(array[...])` with the saved list. Otherwise deleted projects come back.
-4. Run the migration task. It must report nothing pending.
-5. Compare row counts, then test sign-in and two organisations before you switch.
+1. Run `deletions` on the current database and save the result outside AWS. Do this every week as well. If the live database is lost, the last saved list is the only one, and anything deleted after it comes back.
+2. Restore the snapshot to a new, isolated instance in the same subnets and security group. Keep the worker stopped, so no request leaves.
+3. Run the migration task and `reapply-deletions` against the copy: add `"environment":[{"name":"DB_HOST","value":"THE NEW ADDRESS"}]` to the container override. Without it, the task talks to the live database. The last log line names the server; check it.
+4. Compare row counts, then test sign-in and two organisations before you switch.
 
-`pnpm restore:rehearse` proves steps 1 to 4 on a small local copy. RDS recovery time is unknown until it is rehearsed.
+`pnpm restore:rehearse` proves these steps on a small local copy. RDS recovery time is unknown until it is rehearsed.
 
 ## Reconcile an unclear charge
 
-Find observations with the state "Charge unclear". Look up the time and provider in the provider's own usage page. Then, as `app_owner`, set the row in `app.usage_reservations` to `settled` with the real cost, or `released` if there was no charge.
+Find observations with the state "Charge unclear". Look up the time and provider in the provider's own usage page. Then run `settle` with the observation's id and the real cost.
+
+## What the alarms do not cover
+
+A job that waits too long, quota refusals from Google and the cost of one tenant have no alarm. Look at "Background work" in each project once a week until they do.

@@ -18,7 +18,7 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
   return (
     <main id="content">
       <h1>Content</h1>
-      <Refresh active={snapshots.some((s) => !s.rule_version)} />
+      <Refresh active={snapshots.some((s) => !s.rule_version && !s.failed)} />
       <section>
         <h2>Questions your pages should answer</h2>
         {questions.length ? (
@@ -158,7 +158,15 @@ export default async function Page({ params }: { params: Promise<{ org: string; 
                     <td>{s.version}</td>
                     <td>{day(s.captured_on)}</td>
                     <td>{s.rendering === "complete" ? "Complete page" : s.rendering === "source_only" ? "Source only" : "Unknown"}</td>
-                    <td>{s.rule_version ? (s.attention ? `${s.attention} to look at` : "Nothing to fix found") : "Reading"}</td>
+                    <td>
+                      {s.rule_version
+                        ? s.attention
+                          ? `${s.attention} to look at`
+                          : "Nothing to fix found"
+                        : s.failed
+                          ? "Could not be read"
+                          : "Reading"}
+                    </td>
                   </tr>
                 ))}
               </tbody>

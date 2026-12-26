@@ -4,7 +4,7 @@ import { type Facts, RULE_VERSION, type RuleName, recommend } from "@/shared/rec
 import { audit, type Db, many, one, type Tenant, tenant } from "../db";
 import { env } from "../env";
 import { AppError } from "../errors";
-import { findImport, type ImportRow, type PageRow, pageRow } from "./imports";
+import { findImport, type PageRow, pageRow } from "./imports";
 
 export type Recommendation = {
   id: string;
@@ -20,7 +20,7 @@ export type Recommendation = {
   decision_reason: string | null;
   wording: string | null;
 };
-const LIMIT = 25;
+export const SUGGESTION_LIMIT = 25;
 
 export const refreshRecommendations = (t: Tenant, project: string, importId: string) =>
   tenant(t, async (db) => {
@@ -29,7 +29,7 @@ export const refreshRecommendations = (t: Tenant, project: string, importId: str
     const rows = (
       await many<Parameters<typeof pageRow>[0]>(
         db,
-        `select * from app.compare_pages($1) where loss > 0 or loss is null order by loss is null, loss desc, page limit ${LIMIT}`,
+        `select * from app.compare_pages($1) where loss > 0 or loss is null order by loss is null, loss desc, page limit ${SUGGESTION_LIMIT}`,
         [importId],
       )
     ).map(pageRow);
@@ -47,7 +47,8 @@ export const refreshRecommendations = (t: Tenant, project: string, importId: str
     const analytics = await has("select 1 from app.imports where project_id = $1 and source = 'ga4_api' and state = 'published' limit 1");
     const observed = await has("select 1 from app.observations where project_id = $1 and eligible limit 1");
     const { site_id: site } = await one<{ site_id: string }>(db, "select site_id from app.imports where id = $1", [importId]);
-    let added = 0;
+    await db.query("select pg_advisory_xact_lock(hashtextextended($1, 2))", [importId]);
+    const wanted: { page: string; rule: RuleName; facts: Facts; missing: string[] }[] = [];
     for (const row of rows) {
       const gap = gaps.get(row.page);
       const result = recommend({ ...row, missingAnswers: gap?.reviewed ? gap.missing : null });
@@ -58,15 +59,24 @@ export const refreshRecommendations = (t: Tenant, project: string, importId: str
         analytics ? "" : "Google Analytics",
         observed ? "" : "AI answer observations",
       ].filter(Boolean);
-      added +=
-        (
-          await db.query(
-            `insert into app.recommendations (organization_id, project_id, site_id, import_id, page, rule, rule_version, facts, sources_missing)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (import_id, page, rule, rule_version) do nothing`,
-            [t.org, project, site, importId, row.page, result.rule, RULE_VERSION, JSON.stringify(result.facts), missing],
-          )
-        ).rowCount ?? 0;
+      wanted.push({ page: row.page, ...result, missing });
     }
+    const list = JSON.stringify(wanted);
+    // What the facts no longer support is retired. What is unchanged keeps its decision.
+    await db.query(
+      `update app.recommendations r set retired_at = now() where import_id = $1 and retired_at is null and not exists (
+         select from jsonb_to_recordset($2::jsonb) as w(page text, rule text, facts jsonb)
+         where w.page = r.page and w.rule = r.rule and w.facts = r.facts and r.rule_version = $3)`,
+      [importId, list, RULE_VERSION],
+    );
+    const { rowCount } = await db.query(
+      `insert into app.recommendations (organization_id, project_id, site_id, import_id, page, rule, rule_version, facts, sources_missing)
+       select $1, $2, $3, $4, w.page, w.rule, $5, w.facts, array(select jsonb_array_elements_text(w.missing))
+       from jsonb_to_recordset($6::jsonb) as w(page text, rule text, facts jsonb, missing jsonb)
+       on conflict (import_id, page) where retired_at is null do nothing`,
+      [t.org, project, site, importId, RULE_VERSION, list],
+    );
+    const added = rowCount ?? 0;
     await audit(db, "recommendations.refresh", importId, project, { added });
     return added;
   });
@@ -77,15 +87,11 @@ export const recommendationsFor = (db: Db, importId: string) =>
     `select r.id, r.import_id, r.page, r.rule, r.rule_version, r.facts, r.sources_missing, r.explanation, r.explanation_source, d.decision, d.reason decision_reason,
      (select j.status || coalesce(': ' || j.error_message, '') from app.jobs j where j.kind = 'explain' and j.dedupe_key = r.id::text order by j.id desc limit 1) wording
    from app.recommendations r left join lateral (select * from app.recommendation_decisions where recommendation_id = r.id order by id desc limit 1) d on true
-   where r.import_id = $1 order by (r.facts->>'clicksLost')::bigint desc nulls last, r.page`,
+   where r.import_id = $1 and r.retired_at is null order by (r.facts->>'clicksLost')::bigint desc nulls last, r.page`,
     [importId],
   );
 
-export const listRecommendations = (t: Tenant, project: string): Promise<{ source: ImportRow | null; items: Recommendation[] }> =>
-  tenant(t, async (db) => {
-    const source = await findImport(db, project, undefined);
-    return { source, items: source ? await recommendationsFor(db, source.id) : [] };
-  });
+export const listRecommendations = (t: Tenant, importId: string) => tenant(t, (db) => recommendationsFor(db, importId));
 
 export const decideRecommendation = async (t: Tenant, project: string, raw: unknown) => {
   const v = z

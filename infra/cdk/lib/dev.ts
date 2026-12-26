@@ -1,4 +1,5 @@
 import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps, Tags } from "aws-cdk-lib";
+import * as budgets from "aws-cdk-lib/aws-budgets";
 import * as acm from "aws-cdk-lib/aws-certificatemanager";
 import * as cw from "aws-cdk-lib/aws-cloudwatch";
 import { SnsAction } from "aws-cdk-lib/aws-cloudwatch-actions";
@@ -17,7 +18,14 @@ import { EmailSubscription } from "aws-cdk-lib/aws-sns-subscriptions";
 import type { Construct } from "constructs";
 import { repositories } from "./identity";
 
-type Props = StackProps & { host: string; certificateArn: string; alarmEmail: string; images: Record<keyof typeof repositories, string> };
+type Props = StackProps & {
+  host: string;
+  certificateArn: string;
+  alarmEmail: string;
+  startServices: boolean;
+  monthlyBudgetUsd: number;
+  images: Record<keyof typeof repositories, string>;
+};
 const database = "sak";
 const VPC_CIDR = "10.40.0.0/16";
 
@@ -134,7 +142,7 @@ export class DevStack extends Stack {
         stopTimeout: Duration.seconds(110),
         portMappings: name === "web" ? [{ containerPort: 3000 }] : [],
       });
-      return definition;
+      return { definition, logGroup };
     };
     const small = { cpu: 256, memoryLimitMiB: 512 };
     const google = (s: secrets.Secret) => ({
@@ -142,7 +150,7 @@ export class DevStack extends Stack {
       GOOGLE_CLIENT_ID: from(s, "GOOGLE_CLIENT_ID"),
       GOOGLE_CLIENT_SECRET: from(s, "GOOGLE_CLIENT_SECRET"),
     });
-    const webTask = task(
+    const { definition: webTask } = task(
       "web",
       { cpu: 512, memoryLimitMiB: 1024 },
       {
@@ -160,13 +168,13 @@ export class DevStack extends Stack {
         ...google(webKeys),
       },
     );
-    const workerTask = task(
+    const { definition: workerTask, logGroup: workerLogs } = task(
       "worker",
       small,
       { ...shared, GLOBAL_DAILY_COST_CAP_USD: "0", WORKER_DATABASE_URL: address("worker") },
       { WORKER_DATABASE_PASSWORD: from(passwords.worker!), ...google(workerKeys) },
     );
-    const migrateTask = task(
+    const { definition: migrateTask } = task(
       "migrate",
       small,
       { DB_HOST: db.dbInstanceEndpointAddress, DB_NAME: database },
@@ -186,7 +194,7 @@ export class DevStack extends Stack {
       new ecs.FargateService(this, name, {
         cluster,
         taskDefinition,
-        desiredCount: 1,
+        desiredCount: props.startServices ? 1 : 0,
         assignPublicIp: false,
         vpcSubnets: { subnetGroupName: "tasks" },
         securityGroups: [securityGroup],
@@ -251,6 +259,8 @@ export class DevStack extends Stack {
     const minute = { period: Duration.minutes(1) };
     alarm("WebErrors", balancer.metrics.httpCodeTarget(elb.HttpCodeTarget.TARGET_5XX_COUNT, minute), 5);
     alarm("WebUnhealthy", target.metrics.unhealthyHostCount(minute), 1);
+    // With no running task there is no unhealthy host and no target error, so silence has to count as a failure.
+    alarm("WebDown", target.metrics.healthyHostCount(minute), 1, cw.ComparisonOperator.LESS_THAN_THRESHOLD, cw.TreatMissingData.BREACHING);
     alarm("WebSlow", target.metrics.targetResponseTime({ ...minute, statistic: "p95" }), 2);
     alarm("DatabaseStorage", db.metricFreeStorageSpace(), 3 * 1024 ** 3, cw.ComparisonOperator.LESS_THAN_THRESHOLD);
     alarm("DatabaseConnections", db.metricDatabaseConnections(), 60);
@@ -261,6 +271,30 @@ export class DevStack extends Stack {
       cw.ComparisonOperator.LESS_THAN_THRESHOLD,
       cw.TreatMissingData.BREACHING,
     );
+
+    // A worker that runs but cannot claim or save work writes errors and looks healthy otherwise.
+    const workerErrors = workerLogs.addMetricFilter("WorkerErrors", {
+      filterPattern: logs.FilterPattern.stringValue("$.level", "=", "ERROR"),
+      metricNamespace: "seo-agent-kit/dev",
+      metricName: "WorkerErrors",
+    });
+    alarm("WorkerErrorsAlarm", workerErrors.metric({ ...minute, statistic: "Sum" }), 1);
+
+    key.grantEncryptDecrypt(new ServicePrincipal("events.rds.amazonaws.com"));
+    alerts.grantPublish(new ServicePrincipal("events.rds.amazonaws.com"));
+    new rds.CfnEventSubscription(this, "DatabaseEvents", {
+      snsTopicArn: alerts.topicArn,
+      sourceType: "db-instance",
+      sourceIds: [db.instanceIdentifier],
+      eventCategories: ["availability", "backup", "failure", "low storage", "recovery"],
+    });
+    new budgets.CfnBudget(this, "MonthlyBudget", {
+      budget: { budgetType: "COST", timeUnit: "MONTHLY", budgetLimit: { amount: props.monthlyBudgetUsd, unit: "USD" } },
+      notificationsWithSubscribers: (["ACTUAL", "FORECASTED"] as const).map((notificationType) => ({
+        notification: { notificationType, comparisonOperator: "GREATER_THAN", threshold: 90, thresholdType: "PERCENTAGE" },
+        subscribers: [{ subscriptionType: "EMAIL", address: props.alarmEmail }],
+      })),
+    });
 
     new CfnOutput(this, "BalancerAddress", { value: balancer.loadBalancerDnsName });
     new CfnOutput(this, "MigrateCommand", {
