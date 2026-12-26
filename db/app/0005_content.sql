@@ -40,7 +40,7 @@ create table snapshot_findings (
 call protect('snapshot_findings');
 call worker_access('snapshot_findings', 'select, insert');
 
-alter table review_versions add foreign key (organization_id, project_id, site_id, snapshot_id) references snapshots;
+alter table review_versions add foreign key (organization_id, project_id, site_id, snapshot_id) references snapshots on delete cascade;
 
 create table questions (
   organization_id uuid not null,

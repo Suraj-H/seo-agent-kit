@@ -128,7 +128,10 @@ async fn handle(worker: &Worker, job: &Job) {
         Some(Err(error)) if lease_lost(&error) => tracing::warn!(job = %job.id, kind = job.kind, "lease lost, work discarded"),
         Some(Err(error)) => {
             tracing::warn!(job = %job.id, kind = job.kind, attempt = job.attempts, ms, %error, "job did not succeed");
-            if let Err(error) = job.record_failure(&worker.pool, &error).await {
+            if let Err(error) = job.record_failure(&worker.pool, &error).await.map_err(JobError::from) {
+                if lease_lost(&error) {
+                    return tracing::warn!(job = %job.id, kind = job.kind, "lease lost, work discarded");
+                }
                 tracing::error!(job = %job.id, %error, "could not record the failure; the lease will expire");
             }
         }

@@ -10,8 +10,6 @@ pub fn open(key: &[u8; 32], connection: Uuid, sealed: &[u8]) -> JobResult<String
     let (nonce, body) = sealed.split_at_checked(12).ok_or_else(failed)?;
     let context = connection.to_string();
     let nonce: [u8; 12] = nonce.try_into().map_err(|_| failed())?;
-    let plain = Aes256Gcm::new(key.into())
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: body, aad: context.as_bytes() })
-        .map_err(|_| failed())?;
+    let plain = Aes256Gcm::new(key.into()).decrypt(Nonce::from_slice(&nonce), Payload { msg: body, aad: context.as_bytes() }).map_err(|_| failed())?;
     String::from_utf8(plain).map_err(|_| failed())
 }

@@ -40,7 +40,9 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
         .json(&json!({"model": MODEL, "max_tokens": 400, "messages": [{"role": "user", "content": prompt}]}));
     let body = match http::send(request).await {
         Reply::Json(status, body) if status.is_success() => body,
-        Reply::Json(status, _) if status.is_client_error() => return Err(JobError::permanent("provider_rejected", "The provider rejected the request. The standard text is kept.")),
+        Reply::Json(status, _) if status.is_client_error() => {
+            return Err(JobError::permanent("provider_rejected", "The provider rejected the request. The standard text is kept."));
+        }
         Reply::NotSent => return Err(JobError::permanent("provider_unreachable", "The provider could not be reached. The standard text is kept.")),
         _ => return Err(JobError::Uncertain { message: "The provider did not confirm the result. The standard text is kept.".into() }),
     };
@@ -51,7 +53,11 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
     }
     match checked {
         Ok(text) => {
-            sqlx::query("update app.recommendations set explanation = $2, explanation_source = 'model' where id = $1").bind(id).bind(text).execute(&mut *tx).await?;
+            sqlx::query("update app.recommendations set explanation = $2, explanation_source = 'model' where id = $1")
+                .bind(id)
+                .bind(text)
+                .execute(&mut *tx)
+                .await?;
             job.succeed(tx).await
         }
         Err(reason) => {
@@ -71,7 +77,13 @@ fn directions(facts: &Map<String, Value>) -> Map<String, Value> {
         .filter_map(|(name, now)| {
             let base = name.strip_prefix("current")?;
             let (now, before) = (now.as_f64()?, facts.get(&format!("previous{base}"))?.as_f64()?);
-            let word = if now > before { "up" } else if now < before { "down" } else { "flat" };
+            let word = if now > before {
+                "up"
+            } else if now < before {
+                "down"
+            } else {
+                "flat"
+            };
             Some((name.clone(), json!(word)))
         })
         .collect()
@@ -100,14 +112,17 @@ pub fn check(reply: &str, facts: &Map<String, Value>) -> Result<String, String> 
         return Err("it contains a number that is not a recorded fact".into());
     }
     let words: Vec<String> = plain.to_lowercase().split(|c: char| !c.is_alphabetic()).map(String::from).collect();
-    let banned = ["hundred", "thousand", "million", "half", "double", "doubled", "percent", "twice", "because", "caused", "proves", "guarantee", "http", "https"];
+    let banned =
+        ["hundred", "thousand", "million", "half", "double", "doubled", "percent", "twice", "because", "caused", "proves", "guarantee", "http", "https"];
     if let Some(word) = banned.iter().find(|b| words.iter().any(|w| w == *b)) {
         return Err(format!("it uses the word \u{201c}{word}\u{201d}"));
     }
     // The prose must not say the opposite of every recorded direction.
     let says = |list: &[&str]| list.iter().any(|w| words.iter().any(|x| x == w));
     let has = |d: &str| truth.values().any(|v| v == d);
-    if (says(&["rose", "grew", "increased", "gained", "higher"]) && !has("up")) || (says(&["fell", "dropped", "declined", "decreased", "lost", "lower"]) && !has("down")) {
+    if (says(&["rose", "grew", "increased", "gained", "higher"]) && !has("up"))
+        || (says(&["fell", "dropped", "declined", "decreased", "lost", "lower"]) && !has("down"))
+    {
         return Err("it describes a change that the facts do not show".into());
     }
     Ok(text.to_string())

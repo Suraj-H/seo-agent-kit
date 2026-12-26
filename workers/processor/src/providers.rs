@@ -80,7 +80,9 @@ pub fn request(client: &Client, config: &Config, ask: &Ask<'_>) -> Option<Result
             }))
         }),
         ("google", "gemini_direct") => build("GEMINI_API_KEY", &|k| {
-            client.post(format!("{gemini}/models/{}:generateContent", ask.model)).header("x-goog-api-key", k)
+            client
+                .post(format!("{gemini}/models/{}:generateContent", ask.model))
+                .header("x-goog-api-key", k)
                 .json(&json!({"contents": [{"role": "user", "parts": [{"text": ask.prompt}]}], "generationConfig": {"maxOutputTokens": 4000}}))
         }),
         ("perplexity", "agent_api") => build("PERPLEXITY_API_KEY", &|k| {
@@ -122,7 +124,8 @@ fn openai(body: &Value) -> Result<Answer, String> {
     if !body["output"].is_array() {
         return Err("the response has no output list".into());
     }
-    let mut answer = Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
+    let mut answer =
+        Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
     for item in items(body, "output") {
         match item["type"].as_str() {
             Some("web_search_call") => {
@@ -161,7 +164,8 @@ fn anthropic(body: &Value) -> Result<Answer, String> {
     if !body["content"].is_array() {
         return Err("the response has no content list".into());
     }
-    let mut answer = Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
+    let mut answer =
+        Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
     for block in items(body, "content") {
         match block["type"].as_str() {
             Some("text") => {
@@ -192,7 +196,8 @@ fn anthropic(body: &Value) -> Result<Answer, String> {
 }
 
 fn gemini(body: &Value) -> Result<Answer, String> {
-    let mut answer = Answer { model: text(&body["modelVersion"]), request_id: text(&body["responseId"]), usage: body["usageMetadata"].clone(), ..Answer::default() };
+    let mut answer =
+        Answer { model: text(&body["modelVersion"]), request_id: text(&body["responseId"]), usage: body["usageMetadata"].clone(), ..Answer::default() };
     if let Some(reason) = body.pointer("/promptFeedback/blockReason").and_then(Value::as_str) {
         answer.exclusion = Some(format!("The prompt was blocked ({reason})."));
         return Ok(answer);
@@ -211,7 +216,8 @@ fn perplexity(body: &Value) -> Result<Answer, String> {
     if !body["output"].is_array() {
         return Err("the response has no output list".into());
     }
-    let mut answer = Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
+    let mut answer =
+        Answer { model: text(&body["model"]), request_id: text(&body["id"]), usage: body["usage"].clone(), search: Some(Search::NotRun), ..Answer::default() };
     let mut found: Vec<(u64, &Value)> = Vec::new();
     for item in items(body, "output") {
         match item["type"].as_str() {

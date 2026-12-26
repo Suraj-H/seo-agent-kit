@@ -43,15 +43,17 @@ export async function withClient<T>(url: string, run: (client: pg.Client) => Pro
 
 /** Creates roles, schemas and grants for one database. Safe to repeat. */
 export async function bootstrap(database: string, onPort = port): Promise<void> {
-  await withClient(databaseUrl("postgres", "postgres", onPort), async (c) => {
-    const found = await c.query("select 1 from pg_database where datname = $1", [database]);
-    if (!found.rowCount) await c.query(`create database ${pg.escapeIdentifier(database)}`);
-  });
-  await withClient(databaseUrl("postgres", database, onPort), async (c) => {
-    for (const role of roles.slice(1)) {
-      await c.query("select set_config($1, $2, false)", [`bootstrap.${role}`, secrets().roles[role]]);
-    }
-    await c.query(readFileSync(join(root, "db/bootstrap/roles.sql"), "utf8"));
+  await withClient(databaseUrl("postgres", "postgres", onPort), async (admin) => {
+    // Roles belong to the whole cluster, so two test files must not create or alter them at the same time.
+    await admin.query("select pg_advisory_lock(hashtext('sak_bootstrap'))");
+    const found = await admin.query("select 1 from pg_database where datname = $1", [database]);
+    if (!found.rowCount) await admin.query(`create database ${pg.escapeIdentifier(database)}`);
+    await withClient(databaseUrl("postgres", database, onPort), async (c) => {
+      for (const role of roles.slice(1)) {
+        await c.query("select set_config($1, $2, false)", [`bootstrap.${role}`, secrets().roles[role as Role]]);
+      }
+      await c.query(readFileSync(join(root, "db/bootstrap/roles.sql"), "utf8"));
+    });
   });
 }
 

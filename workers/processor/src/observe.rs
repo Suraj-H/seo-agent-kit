@@ -45,7 +45,9 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
     tx.commit().await?;
     let Some(o) = observation else { return Err(JobError::permanent("bad_job", "The observation is no longer waiting.")) };
     if o.dispatched_at.is_some() {
-        return Err(JobError::Uncertain { message: "The worker stopped after sending this request. Check the provider's records before sending it again.".into() });
+        return Err(JobError::Uncertain {
+            message: "The worker stopped after sending this request. Check the provider's records before sending it again.".into(),
+        });
     }
     let live = o.transport == "live";
     let mode_key = format!("{}/{}", o.provider, o.mode);
@@ -86,8 +88,11 @@ pub async fn run(config: &Config, client: &Client, pool: &PgPool, job: &Job) -> 
             return Err(JobError::Uncertain { message: "The provider did not confirm the result. The request may have been charged.".into() });
         }
     };
-    let answer = providers::parse(&o.provider, &body)
-        .unwrap_or_else(|problem| Answer { exclusion: Some(format!("The response could not be read: {problem}.")), usage: Value::Null, ..Answer::default() });
+    let answer = providers::parse(&o.provider, &body).unwrap_or_else(|problem| Answer {
+        exclusion: Some(format!("The response could not be read: {problem}.")),
+        usage: Value::Null,
+        ..Answer::default()
+    });
     save(pool, job, &o, live, answer).await
 }
 
@@ -159,8 +164,10 @@ async fn save(pool: &PgPool, job: &Job, o: &Observation, live: bool, answer: Ans
         .await?;
     }
     if exclusion.is_none() {
-        let rows: Vec<BrandRow> =
-            sqlx::query_as("select id, name::text, aliases, not_this, domains from app.brands where id = any($1)").bind(&o.brand_ids).fetch_all(&mut *tx).await?;
+        let rows: Vec<BrandRow> = sqlx::query_as("select id, name::text, aliases, not_this, domains from app.brands where id = any($1)")
+            .bind(&o.brand_ids)
+            .fetch_all(&mut *tx)
+            .await?;
         for (brand_id, name, aliases, not_this, domains) in rows {
             let brand = Brand { names: std::iter::once(name).chain(aliases).collect(), not_this, domains };
             let presence = brands::find(&answer.text, &answer.sources, &brand);
@@ -183,7 +190,11 @@ async fn save(pool: &PgPool, job: &Job, o: &Observation, live: bool, answer: Ans
     sqlx::query("select app.settle_usage('observations', $1, 'settled', 1)").bind(o.id.to_string()).execute(&mut *tx).await?;
     if live {
         // Without a reported cost, the full reservation stays counted.
-        sqlx::query("select app.settle_usage('provider_cost_micros', $1, 'settled', $2)").bind(o.id.to_string()).bind(answer.cost_micros).execute(&mut *tx).await?;
+        sqlx::query("select app.settle_usage('provider_cost_micros', $1, 'settled', $2)")
+            .bind(o.id.to_string())
+            .bind(answer.cost_micros)
+            .execute(&mut *tx)
+            .await?;
     }
     job.succeed(tx).await
 }

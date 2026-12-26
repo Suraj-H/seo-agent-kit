@@ -58,11 +58,7 @@ pub async fn run(pool: &PgPool, job: &Job) -> JobResult {
             job.succeed(tx).await
         }
         Err(message) => {
-            sqlx::query("update app.imports set state = 'failed', notes = array[$2] where id = $1")
-                .bind(import_id)
-                .bind(&message)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query("update app.imports set state = 'failed', notes = array[$2] where id = $1").bind(import_id).bind(&message).execute(&mut *tx).await?;
             sqlx::query("select app.finish_job('failed', 'invalid_input', $1)").bind(&message).execute(&mut *tx).await?;
             Ok(tx.commit().await?)
         }
@@ -85,8 +81,8 @@ pub fn parse(csv: &[u8], origin: &str, previous_start: NaiveDate, current_start:
     for (index, record) in records.enumerate() {
         let row = i32::try_from(index + 2).map_err(|_| "The file has too many rows.".to_string())?;
         let record = record.map_err(|_| format!("Row {row} could not be read as CSV."))?;
-        let [window, scope, page, clicks, impressions] = <[&str; 5]>::try_from(record.iter().collect::<Vec<_>>())
-            .map_err(|_| format!("Row {row} does not have five columns."))?;
+        let [window, scope, page, clicks, impressions] =
+            <[&str; 5]>::try_from(record.iter().collect::<Vec<_>>()).map_err(|_| format!("Row {row} does not have five columns."))?;
         let period = match window {
             "previous" => "previous",
             "current" => "current",
@@ -143,13 +139,7 @@ fn count(value: &str) -> Option<i64> {
     (!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())).then(|| value.parse().ok()).flatten()
 }
 
-pub async fn insert_facts(
-    tx: &mut Transaction<'static, Postgres>,
-    job: &Job,
-    site_id: Uuid,
-    import_id: Uuid,
-    facts: &[PageFact],
-) -> sqlx::Result<()> {
+pub async fn insert_facts(tx: &mut Transaction<'static, Postgres>, job: &Job, site_id: Uuid, import_id: Uuid, facts: &[PageFact]) -> sqlx::Result<()> {
     for chunk in facts.chunks(5000) {
         sqlx::query(
             "insert into app.page_facts (organization_id, project_id, site_id, import_id, period, scope, page, clicks, impressions, position, source_row)
@@ -234,7 +224,9 @@ mod tests {
 
     #[test]
     fn refuses_pages_outside_the_site() {
-        for bad in ["http://example.org", "https://example.org.other.test", "https://u@example.org", "https://example.org:81", "https://example.org/#", "/relative"] {
+        for bad in
+            ["http://example.org", "https://example.org.other.test", "https://u@example.org", "https://example.org:81", "https://example.org/#", "/relative"]
+        {
             assert!(load(&DEMO.replacen("https://example.org", bad, 1)).is_err(), "{bad}");
         }
     }

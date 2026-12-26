@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type pg from "pg";
+import { code, person, type TestDatabase, testDatabase, type Workspace } from "./database";
+
+// These tests act as the worker role directly, so they can stop at any point a real worker could crash.
+let db: TestDatabase;
+let w: Workspace;
+const owner = person("owner");
+type Claimed = { id: string; lease_generation: string; attempts: number };
+
+before(async () => { db = await testDatabase(); w = await db.workspace(owner, "Jobs"); });
+after(() => db.close());
+
+const add = async (key: string, attempts = 5) => (await db.as(owner, w.org, (c) => c.query(
+  "insert into app.jobs (organization_id, project_id, kind, dedupe_key, max_attempts, created_by) values ($1, $2, 'import', $3, $4, 'x') returning id", [w.org, w.project, key, attempts]))).rows[0].id as string;
+const claim = async (name = "w", seconds = 60) => (await db.pool("worker").query("select * from app.claim_job($1, $2) where id is not null", [name, seconds])).rows[0] as Claimed | undefined;
+async function under<T>(job: Claimed, run: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+  const c = await db.pool("worker").connect();
+  try {
+    await c.query("begin");
+    await c.query("select set_config('app.job_id', $1, true), set_config('app.job_generation', $2, true)", [job.id, job.lease_generation]);
+    const result = await run(c);
+    await c.query("commit");
+    return result;
+  } catch (error) { await c.query("rollback"); throw error; } finally { c.release(); }
+}
+const finish = (job: Claimed, outcome = "succeeded") => under(job, (c) => c.query("select app.finish_job($1, 'code', 'why', 60)", [outcome]));
+const status = async (id: string) => (await db.admin("select status, error_code from app.jobs where id = $1", [id])).rows[0];
+const expire = (id: string) => db.admin("update app.jobs set lease_expires_at = now() - interval '1 second' where id = $1", [id]);
+
+test("parallel workers never receive the same job", async () => {
+  await Promise.all(["a", "b", "c"].map((k) => add(k)));
+  const claimed = await Promise.all(Array.from({ length: 8 }, (_, i) => claim(`w${i}`)));
+  const ids = claimed.filter(Boolean).map((j) => (j as Claimed).id);
+  assert.equal(ids.length, 3);
+  assert.equal(new Set(ids).size, 3);
+  for (const j of claimed) if (j) await finish(j);
+});
+
+test("the same work cannot be queued twice while it is active", async () => {
+  await add("once");
+  await assert.rejects(add("once"), code("23505"));
+  await finish((await claim()) as Claimed);
+  await add("once");
+  await finish((await claim()) as Claimed);
+});
+
+test("after a crash another worker takes over and the first one can no longer write", async () => {
+  const id = await add("crash");
+  const first = (await claim("first")) as Claimed;
+  await expire(id);
+  const second = (await claim("second")) as Claimed;
+  assert.equal(second.id, id);
+  assert.equal(second.attempts, 2);
+  assert.equal((await under(first, (c) => c.query("select id from app.sites"))).rowCount, 0);
+  await assert.rejects(finish(first), code("SAK04"));
+  assert.equal((await under(second, (c) => c.query("select id from app.sites"))).rowCount, 1);
+  await finish(second);
+  assert.equal((await status(id)).status, "succeeded");
+});
+
+test("a job that keeps crashing ends as a visible failure", async () => {
+  const id = await add("fragile", 1);
+  await claim();
+  await expire(id);
+  assert.equal(await claim(), undefined);
+  assert.deepEqual(await status(id), { status: "failed", error_code: "attempts_exhausted" });
+});
+
+test("a retry waits and the last attempt fails", async () => {
+  const id = await add("retry", 2);
+  await finish((await claim()) as Claimed, "retry");
+  assert.equal(await claim(), undefined, "not before its wait is over");
+  await db.admin("update app.jobs set run_after = now() where id = $1", [id]);
+  await finish((await claim()) as Claimed, "retry");
+  assert.equal((await status(id)).status, "failed");
+});
+
+test("the worker sees only the project of its current job", async () => {
+  const other = await db.workspace(person("other"), "Other");
+  await add("scope");
+  const job = (await claim()) as Claimed;
+  const sites = await under(job, (c) => c.query("select id from app.sites"));
+  assert.deepEqual(sites.rows, [{ id: w.site }]);
+  assert.equal((await db.pool("worker").query("select id from app.sites")).rowCount, 0, "nothing without a job");
+  await assert.rejects(under(job, (c) => c.query(
+    "insert into app.imports (organization_id, project_id, site_id, source, label, property, search_type, grain, filters, time_zone, previous_start, previous_end, current_start, current_end, coverage, exported_on, source_revision, input_sha256, revision, created_by) values ($1, $2, $3, 'gsc_api', 'SYNTHETIC', 'p', 'web', 'page', '', 'UTC', '2026-10-05', '2026-11-01', '2026-11-02', '2026-11-29', 'partial', '2026-12-01', 'r', repeat('0', 64), 1, 'worker')",
+    [other.org, other.project, other.site])), code("42501"));
+  await assert.rejects(under(job, (c) => c.query("select app.purge_project()")), code("42501"));
+  await finish(job);
+});
+
+test("archived projects start no work, and deletion cancels the queue first", async () => {
+  const kim = person("kim");
+  const x = await db.workspace(kim, "Delete me");
+  const queued = await db.as(kim, x.org, (c) => c.query("insert into app.jobs (organization_id, project_id, kind, dedupe_key, created_by) values ($1, $2, 'import', 'q', 'x') returning id", [x.org, x.project]));
+  await db.as(kim, x.org, (c) => c.query("update app.projects set archived_at = now() where id = $1", [x.project]));
+  assert.equal(await claim(), undefined);
+  await db.as(kim, x.org, (c) => c.query("select app.request_project_deletion($1)", [x.project]));
+  assert.equal((await status(queued.rows[0].id)).status, "cancelled");
+  await under((await claim()) as Claimed, (c) => c.query("select app.purge_project()"));
+  assert.equal((await db.admin("select 1 from app.projects where id = $1", [x.project])).rowCount, 0);
+  assert.equal((await db.admin("select 1 from app.sites where project_id = $1", [x.project])).rowCount, 0);
+  assert.equal((await db.admin("select 1 from app.deletion_tombstones where project_id = $1", [x.project])).rowCount, 1);
+});
+
+test("a deleted project does not come back with an old backup", async () => {
+  const lee = person("lee");
+  const x = await db.workspace(lee, "Restored");
+  const { rows } = await db.admin("select app.reapply_deletions(array[$1]::uuid[]) n", [x.project]);
+  assert.equal(rows[0].n, 1);
+  assert.equal((await db.admin("select 1 from app.projects where id = $1", [x.project])).rowCount, 0);
+});
+
+test("only one of two parallel requests gets the last unit of a limit", async () => {
+  const max = person("max");
+  const x = await db.workspace(max, "Usage");
+  const reserve = (key: string, n: number) => db.admin("select app.reserve_usage($1, $2, 'observations', $3, $4)", [x.org, x.project, key, n]);
+  await reserve("bulk", 99);
+  const race = await Promise.allSettled([reserve("k1", 1), reserve("k2", 1)]);
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  await reserve("bulk", 99); // The same key again changes nothing.
+  const usage = await db.as(max, x.org, (c) => c.query("select * from app.my_usage() where meter = 'observations'"));
+  assert.deepEqual(usage.rows[0], { meter: "observations", used: "100", allowed: "100" });
+});
+
+test("billing events apply once and never move backwards", async () => {
+  const x = await db.workspace(person("bill"), "Billing");
+  const event = (id: string, plan: string, state: string, at: string, body = id) => db.pool("web_app").query(
+    "select app.apply_billing_event($1, $2, 'change', $3, $4, $5, $6) r", [id, x.org, plan, state, at, Buffer.from(body)]).then((r) => r.rows[0].r);
+  assert.equal(await event("e2", "team", "active", "2026-12-02T00:00:00Z"), "applied");
+  assert.equal(await event("e2", "team", "active", "2026-12-02T00:00:00Z"), "duplicate");
+  await assert.rejects(event("e2", "trial", "active", "2026-12-02T00:00:00Z", "changed"), code("SAK05"));
+  assert.equal(await event("e1", "trial", "cancelled", "2026-12-01T00:00:00Z"), "stale");
+  assert.equal((await db.admin("select (app.entitlements($1)).code", [x.org])).rows[0].code, "team");
+  assert.equal(await event("e3", "team", "cancelled", "2026-12-03T00:00:00Z"), "applied");
+  assert.equal((await db.admin("select (app.entitlements($1)).code", [x.org])).rows[0].code, "trial");
+});

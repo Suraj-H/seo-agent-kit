@@ -189,7 +189,9 @@ async fn search_console(config: &Config, client: &Client, token: &str, property:
     }
     let mut row_number = 0i32;
     for (period, (start, end)) in windows.each() {
-        for (scope, wanted, dimensions) in [("overall", true, vec!["page"]), ("generativeAi", ai_available, vec!["page"]), ("overall", true, vec!["page", "query"])] {
+        for (scope, wanted, dimensions) in
+            [("overall", true, vec!["page"]), ("generativeAi", ai_available, vec!["page"]), ("overall", true, vec!["page", "query"])]
+        {
             if !wanted {
                 continue;
             }
@@ -291,7 +293,9 @@ async fn analytics(config: &Config, client: &Client, token: &str, property: &str
                     continue;
                 }
                 let events = row.pointer("/metricValues/1/value").and_then(Value::as_str).and_then(|v| v.parse::<f64>().ok());
-                let events = events.filter(|v| v.is_finite() && *v >= 0.0).ok_or_else(|| JobError::permanent("unexpected_data", "Google Analytics returned an invalid key event count."))?;
+                let events = events
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .ok_or_else(|| JobError::permanent("unexpected_data", "Google Analytics returned an invalid key event count."))?;
                 batch.sessions.push((period, page, whole(&row["metricValues"][0]["value"])?, events));
             }
             offset += rows.len();

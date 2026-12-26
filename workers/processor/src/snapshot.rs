@@ -80,10 +80,8 @@ pub fn inspect(page: &str, media_type: &str, complete: bool, body: &str) -> Insp
     let description = first("meta[name='description' i]").and_then(|e| attribute(e, "content"));
     let robots = first("meta[name='robots' i]").and_then(|e| attribute(e, "content"));
     let canonical = first("link[rel='canonical' i]").and_then(|e| attribute(e, "href"));
-    let headings: Vec<(u8, String)> = select(&html, "h1, h2, h3, h4, h5, h6")
-        .into_iter()
-        .map(|e| (e.value().name().as_bytes()[1] - b'0', tidy(&e.text().collect::<String>())))
-        .collect();
+    let headings: Vec<(u8, String)> =
+        select(&html, "h1, h2, h3, h4, h5, h6").into_iter().map(|e| (e.value().name().as_bytes()[1] - b'0', tidy(&e.text().collect::<String>()))).collect();
     let blocks = select(&html, "script[type='application/ld+json' i]");
     let parsed: Vec<Option<Value>> = blocks.iter().map(|e| serde_json::from_str(&e.text().collect::<String>()).ok()).collect();
     let types: Vec<String> = parsed.iter().flatten().flat_map(schema_types).collect();
@@ -198,11 +196,7 @@ fn visible_text(element: ElementRef<'_>, out: &mut String) {
 
 /// One space between words and one line per block, so a copied passage matches exactly.
 fn tidy(text: &str) -> String {
-    text.lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]

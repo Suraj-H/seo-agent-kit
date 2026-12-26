@@ -5,11 +5,20 @@ use std::fmt;
 #[derive(Debug)]
 pub enum JobError {
     /// Trying again cannot help.
-    Permanent { code: &'static str, message: String },
+    Permanent {
+        code: &'static str,
+        message: String,
+    },
     /// Safe to repeat, after at least this many seconds.
-    Retry { code: &'static str, message: String, after: u32 },
+    Retry {
+        code: &'static str,
+        message: String,
+        after: u32,
+    },
     /// A paid request may have been accepted. A person must reconcile it.
-    Uncertain { message: String },
+    Uncertain {
+        message: String,
+    },
     Database(sqlx::Error),
 }
 
