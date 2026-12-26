@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
+<title>Weekly page review</title><style>
+body{font:16px/1.55 system-ui,sans-serif;color:#153348;margin:4%;max-width:1350px}
+b{background:#daefe6;padding:6px;color:#16563c}h1{font-size:2rem;margin-bottom:0}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:10px;border-bottom:1px solid #ccd8df;text-align:left;min-width:95px}
+th{background:#173a50;color:white}td:first-child{max-width:245px;overflow-wrap:anywhere}
+section{overflow:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef4f8;padding:14px}
+@media print{body{margin:0}section{overflow:visible}td,th{min-width:0;font-size:10px;padding:4px}}
+</style><body><b>SYNTHETIC · PARTIAL COVERAGE</b>
+<h1>Which page needs a review?</h1><p>2 declines · 2 excluded · 5 unique URLs</p>
+<p>2026-10-05 to 2026-11-01 → 2026-11-02 to 2026-11-29
+</p><p>Each cell shows clicks / impressions, CTR and the source CSV row. Loss = previous minus current.
+Google AI is part of overall. Unknown data stays unknown. A decline alone cannot justify an edit.</p>
+<section><table><thead><tr><th>Page</th><th>Previous</th><th>Current</th><th>AI previous</th>
+<th>AI current</th><th>Click loss</th><th>Decision cue</th></tr></thead><tbody><tr><td>https://example.org/guide</td><td>100 / 1,000<br>10.00% · row 2</td><td>70 / 1,000<br>7.00% · row 3</td><td>20 / 150<br>13.33% · row 4</td><td>25 / 200<br>12.50% · row 5</td><td>30</td><td>Review decline</td></tr><tr><td>https://example.org/pricing</td><td>12 / 160<br>7.50% · row 6</td><td>4 / 80<br>5.00% · row 7</td><td>Unknown</td><td>Unknown</td><td>8</td><td>Review decline</td></tr><tr><td>https://example.org/faqs</td><td>0 / 0<br>N/A · row 8</td><td>7 / 95<br>7.37% · row 9</td><td>Unknown</td><td>Unknown</td><td>-7</td><td>No decline</td></tr><tr><td>https://example.org/new</td><td>Unknown</td><td>14 / 94<br>14.89% · row 11</td><td>Unknown</td><td>Unknown</td><td>—</td><td>Missing overall comparison</td></tr><tr><td>https://example.org/old</td><td>11 / 105<br>10.48% · row 10</td><td>Unknown</td><td>Unknown</td><td>Unknown</td><td>—</td><td>Missing overall comparison</td></tr>
+</tbody></table></section><h2>Before editing</h2><p>Check query mix, seasonality, device changes, tracking and redirects.
+Inspect the actual page. Record the question, exact passage, alternative explanation, decision and follow-up in the review template.</p>
+<h2>Source manifest</h2><pre>{
+  &quot;site&quot;: &quot;https://example.org&quot;,
+  &quot;label&quot;: &quot;SYNTHETIC&quot;,
+  &quot;property&quot;: &quot;sc-domain:example.org&quot;,
+  &quot;timezone&quot;: &quot;America/Los_Angeles&quot;,
+  &quot;type&quot;: &quot;web&quot;,
+  &quot;grain&quot;: &quot;page&quot;,
+  &quot;filters&quot;: &quot;same host, all devices and countries, demo rows only&quot;,
+  &quot;previous&quot;: [
+    &quot;2026-10-05&quot;,
+    &quot;2026-11-01&quot;
+  ],
+  &quot;current&quot;: [
+    &quot;2026-11-02&quot;,
+    &quot;2026-11-29&quot;
+  ],
+  &quot;final&quot;: true,
+  &quot;coverage&quot;: &quot;partial&quot;,
+  &quot;exported&quot;: &quot;2026-12-06&quot;,
+  &quot;revision&quot;: &quot;demo-v1&quot;
+}</pre></body></html>

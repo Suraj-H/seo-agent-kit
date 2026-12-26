@@ -1,0 +1,25 @@
+{
+  "name": "seo-agent-kit",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.32.1",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "local:up": "tsx scripts/local.ts up",
+    "local:down": "tsx scripts/local.ts down",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:reset-dev": "tsx scripts/reset-dev.ts",
+    "dev": "tsx scripts/dev.ts",
+    "mail": "tsx scripts/mail.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.19.1",
+    "@types/pg": "8.23.1",
+    "embedded-postgres": "18.7.0-beta.19",
+    "pg": "8.23.1",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3"
+  }
+}

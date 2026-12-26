@@ -1,0 +1,13 @@
+# One page decision
+- Authorised project, URL, snapshot version, question, owner and review date
+- Inputs and exclusions including reporting zone, filters, source revision and coverage
+- Observations with source row IDs and exact supporting passage where applicable
+- Overall clicks, impressions and CTR for each window
+- Google AI subset and optional GA4 evidence at compatible grain
+- Answer status: covered / partial / missing after manual review / unknown
+- Alternative explanation and what would disprove the proposed explanation
+- Decision: hold / leave unchanged / propose one specific edit
+- Reviewer, decision date, reason and approval
+- Primary metric, business guardrail, comparison pages, exposure requirement and next review date fixed before publishing
+- Actual publication time, editor and page version if published externally
+- Later measurements, confounders, limitations and conclusion

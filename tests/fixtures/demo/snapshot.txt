@@ -1,0 +1,6 @@
+SYNTHETIC • demo-v1 • https://example.org/guide • 2026-11-29
+Training guide for your first 5K
+Choose days when you have enough time. The plan allows three sessions each week.
+You can walk during the sessions. Leave a rest day between sessions.
+
+Synthetic reviewer question: How long is each session?

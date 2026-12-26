@@ -1,0 +1,15 @@
+{
+  "site": "https://example.org",
+  "label": "SYNTHETIC",
+  "property": "sc-domain:example.org",
+  "timezone": "America/Los_Angeles",
+  "type": "web",
+  "grain": "page",
+  "filters": "same host, all devices and countries, demo rows only",
+  "previous": ["2026-10-05", "2026-11-01"],
+  "current": ["2026-11-02", "2026-11-29"],
+  "final": true,
+  "coverage": "partial",
+  "exported": "2026-12-06",
+  "revision": "demo-v1"
+}

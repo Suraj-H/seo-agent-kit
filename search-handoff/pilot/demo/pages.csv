@@ -1,0 +1,11 @@
+window,scope,page,clicks,impressions
+previous,overall,https://example.org/guide,100,1000
+current,overall,https://example.org/guide,70,1000
+previous,generativeAi,https://example.org/guide,20,150
+current,generativeAi,https://example.org/guide,25,200
+previous,overall,https://example.org/pricing,12,160
+current,overall,https://example.org/pricing,4,80
+previous,overall,https://example.org/faqs,0,0
+current,overall,https://example.org/faqs,7,95
+previous,overall,https://example.org/old,11,105
+current,overall,https://example.org/new,14,94

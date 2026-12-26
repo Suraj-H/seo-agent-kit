@@ -1,0 +1,76 @@
+use crate::error::{JobError, JobResult};
+use reqwest::{Client, RequestBuilder, StatusCode};
+use serde_json::Value;
+use std::time::Duration;
+
+const MAX_BODY: usize = 20 * 1024 * 1024;
+
+pub fn client() -> reqwest::Result<Client> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("sak-processor")
+        .build()
+}
+
+pub enum Reply {
+    Json(StatusCode, Value),
+    /// The connection was never made, so nothing was accepted.
+    NotSent,
+    /// The request left but no usable answer came back.
+    Unknown,
+}
+
+pub async fn send(request: RequestBuilder) -> Reply {
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) if error.is_connect() || error.is_builder() => return Reply::NotSent,
+        Err(_) => return Reply::Unknown,
+    };
+    let status = response.status();
+    let mut body = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if body.len() + chunk.len() <= MAX_BODY => body.extend_from_slice(&chunk),
+            Ok(None) => break,
+            _ => return Reply::Unknown,
+        }
+    }
+    match serde_json::from_slice(&body) {
+        Ok(json) => Reply::Json(status, json),
+        // An error status is a definite answer even when its body is not JSON.
+        Err(_) if !status.is_success() => Reply::Json(status, Value::Null),
+        Err(_) => Reply::Unknown,
+    }
+}
+
+/// For free, read-only Google requests. Repeating them is always safe.
+pub async fn google(request: RequestBuilder) -> JobResult<Value> {
+    match send(request).await {
+        Reply::Json(status, json) if status.is_success() => Ok(json),
+        Reply::Json(status, json) => Err(google_error(status, &json)),
+        Reply::NotSent | Reply::Unknown => Err(JobError::retry("google_unreachable", "Google did not answer.", 30)),
+    }
+}
+
+fn google_error(status: StatusCode, body: &Value) -> JobError {
+    let reason = body.pointer("/error/errors/0/reason").or_else(|| body.pointer("/error/status")).and_then(Value::as_str).unwrap_or_default();
+    // Google's token endpoint uses a plain string in "error".
+    let oauth = body.get("error").and_then(Value::as_str).unwrap_or_default();
+    let quota = ["quotaExceeded", "rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded", "RESOURCE_EXHAUSTED"].contains(&reason);
+    if status == StatusCode::TOO_MANY_REQUESTS || quota {
+        // Search Console measures load in 10-minute blocks and asks callers to wait 15 minutes.
+        return JobError::retry("google_quota", "Google's request limit is reached. The sync will continue later.", 900);
+    }
+    if status.is_server_error() {
+        return JobError::retry("google_unavailable", "Google is temporarily unavailable.", 30);
+    }
+    if oauth == "invalid_grant" || status == StatusCode::UNAUTHORIZED {
+        return JobError::permanent("google_access_revoked", "Google access was revoked or has expired. Connect again.");
+    }
+    if status == StatusCode::FORBIDDEN {
+        return JobError::permanent("google_access_lost", "This Google account can no longer read the property.");
+    }
+    JobError::permanent("google_refused", format!("Google refused the request (status {}).", status.as_u16()))
+}

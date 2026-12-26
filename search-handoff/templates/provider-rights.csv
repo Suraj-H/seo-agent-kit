@@ -1,0 +1,10 @@
+provider,mode,state,collect,store,analyse,display,export,transfer,retention_days,region,deletion_method,budget_limit,agreement_reference,reviewer,reviewed_on,expires_on,starting_point
+Google,GSC-overall,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://developers.google.com/webmaster-tools/v1/searchanalytics/query
+Google,GSC-generativeAi,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://developers.google.com/webmaster-tools/v1/searchanalytics/query
+Google,GA4-read,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://developers.google.com/terms/api-services-user-data-policy
+OpenAI,Responses-web-search,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://developers.openai.com/api/docs/guides/tools-web-search
+Anthropic,Claude-web-search,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool
+Anthropic,Claude-explanation,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://www.anthropic.com/legal/commercial-terms
+Google,Gemini-direct,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://ai.google.dev/gemini-api/terms
+Google,Gemini-search-grounded-tracking,disabled,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://ai.google.dev/gemini-api/terms
+Perplexity,Agent-API,pending,deny,deny,deny,deny,deny,deny,,,,0,,,,,https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview
