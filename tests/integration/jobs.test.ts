@@ -146,6 +146,26 @@ test("a deleted project does not come back with an old backup", async () => {
   assert.equal((await db.admin("select 1 from app.projects where id = $1", [x.project])).rowCount, 0);
 });
 
+test("a connection is synced again after a week, once, and only while it is active", async () => {
+  const x = await db.workspace(person("weekly"), "Weekly");
+  const add = async (provider: string, state: string, age: string) =>
+    (
+      await db.admin(
+        `insert into app.connections (organization_id, project_id, site_id, provider, scopes, google_subject, property, state, connected_by, last_synced_at)
+         values ($1, $2, $3, $4, '{}', 's', 'p', $5, 'x', now() - $6::interval) returning id`,
+        [x.org, x.project, x.site, provider, state, age],
+      )
+    ).rows[0].id;
+  const due = await add("gsc", "active", "8 days");
+  await add("ga4", "reconnect_needed", "30 days");
+  const queue = async () => (await db.pool("worker").query("select app.queue_due_syncs() n")).rows[0].n;
+  assert.deepEqual([await queue(), await queue()], [1, 0]);
+  const job = (await claim()) as Claimed & { connection_id: string };
+  assert.equal(job.connection_id, due);
+  await finish(job);
+  assert.equal(await queue(), 0, "not again on the same day");
+});
+
 test("only one of two parallel requests gets the last unit of a limit", async () => {
   const max = person("max");
   const x = await db.workspace(max, "Usage");

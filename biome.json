@@ -3,5 +3,5 @@
   "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
   "files": { "includes": ["**", "!search-handoff", "!tests/fixtures/demo"] },
   "formatter": { "indentStyle": "space", "lineWidth": 140 },
-  "linter": { "rules": { "recommended": true, "style": { "noNonNullAssertion": "off" } } }
+  "linter": { "rules": { "preset": "recommended", "style": { "noNonNullAssertion": "off", "noDescendingSpecificity": "off" } } }
 }

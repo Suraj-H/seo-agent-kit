@@ -92,6 +92,10 @@ async fn work(worker: &Arc<Worker>, mut stopping: watch::Receiver<bool>) {
                 Ok(removed) => tracing::info!(%removed, "retention applied"),
                 Err(error) => tracing::error!(%error, "retention failed"),
             }
+            match sqlx::query_scalar::<_, i32>("select app.queue_due_syncs()").fetch_one(&worker.pool).await {
+                Ok(queued) => tracing::info!(queued, "weekly syncs queued"),
+                Err(error) => tracing::error!(%error, "could not queue weekly syncs"),
+            }
         }
         let Ok(slot) = Arc::clone(&slots).acquire_owned().await else { break };
         let wait = match lease::claim(&worker.pool, &worker.name, LEASE_SECONDS).await {
