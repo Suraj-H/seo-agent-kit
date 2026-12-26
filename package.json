@@ -3,14 +3,24 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.32.1",
-  "engines": { "node": ">=22.18.0" },
+  "engines": {
+    "node": ">=22.18.0"
+  },
   "scripts": {
     "local:up": "tsx scripts/local.ts up",
     "local:down": "tsx scripts/local.ts down",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:reset-dev": "tsx scripts/reset-dev.ts",
     "dev": "tsx scripts/dev.ts",
-    "mail": "tsx scripts/mail.ts"
+    "mail": "tsx scripts/mail.ts",
+    "check:format": "biome check . && cargo fmt --check",
+    "check:types": "tsc -p . && pnpm --filter @sak/web typecheck",
+    "check:rust": "cargo clippy --locked --all-targets -- -D warnings && cargo test --locked",
+    "check:unit": "tsx --conditions=react-server --test tests/unit/*.test.ts",
+    "check:integration": "cargo build --locked && tsx --conditions=react-server --test tests/integration/*.test.ts",
+    "check": "pnpm check:format && pnpm check:types && pnpm check:rust && pnpm check:unit && pnpm check:integration",
+    "build": "pnpm --filter @sak/web build && cargo build --locked --release",
+    "test:e2e": "tsx scripts/e2e.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

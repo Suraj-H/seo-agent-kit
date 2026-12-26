@@ -1,0 +1,268 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Browser, expect, type Page, test } from "@playwright/test";
+
+const demo = join(import.meta.dirname, "../fixtures/demo");
+const password = `e2e-${crypto.randomUUID()}`;
+const [owner, guest] = ["owner@example.test", "guest@example.test"];
+const shots = process.env.E2E_SHOTS;
+
+async function link(to: string, pattern: RegExp): Promise<string> {
+  let found = "";
+  await expect(() => {
+    const directory = process.env.E2E_MAIL ?? "";
+    const mails = readdirSync(directory).sort().map((f) => JSON.parse(readFileSync(join(directory, f), "utf8"))).filter((m) => m.to === to);
+    found = mails.map((m) => (m.text as string).match(pattern)?.[0]).filter(Boolean).at(-1) ?? "";
+    expect(found).not.toBe("");
+  }).toPass({ timeout: 5000 });
+  return found;
+}
+async function signIn(page: Page, email: string, secret = password) {
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(secret);
+  // The local server has no trusted proxy, so everyone shares one strict sign-in limit. Wait instead of weakening it.
+  await expect(async () => {
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByText("Too many attempts")).toBeHidden({ timeout: 1500 });
+    await page.waitForURL((u) => !u.pathname.startsWith("/sign-in"), { timeout: 3000 });
+  }).toPass({ timeout: 25_000, intervals: [3000] });
+}
+async function register(page: Page, email: string, next = "") {
+  await page.goto(`/sign-up${next}`);
+  await page.getByLabel("Your name").fill("Test Person");
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByText("Check your email")).toBeVisible();
+}
+const upload = async (page: Page, periods: Buffer | string, pages: Buffer | string) => {
+  await page.getByLabel("Periods file (JSON)").setInputFiles({ name: "periods.json", mimeType: "application/json", buffer: Buffer.from(periods) });
+  await page.getByLabel(/Pages file/).setInputFiles({ name: "pages.csv", mimeType: "text/csv", buffer: Buffer.from(pages) });
+  await page.getByRole("button", { name: "Upload files" }).click();
+};
+const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true }); };
+const noSideScroll = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+let page: Page; let project = ""; let errors: string[] = [];
+const watch = (p: Page) => { p.on("pageerror", (e) => errors.push(e.message)); p.on("console", (m) => { if (m.type() === "error" && !/status of (4\d\d)/.test(m.text())) errors.push(m.text()); }); };
+const fresh = async (browser: Browser) => { const p = await (await browser.newContext()).newPage(); watch(p); return p; };
+
+test.describe.configure({ mode: "serial" });
+test.beforeAll(async ({ browser }) => { page = await fresh(browser); });
+test.afterEach(() => { expect(errors).toEqual([]); errors = []; });
+
+test("a new person verifies, signs in and creates a project", async () => {
+  await page.goto("/");
+  await expect(page).toHaveURL(/sign-in/);
+  await register(page, owner);
+  await page.goto("/sign-in");
+  await page.getByLabel("Email address").fill(owner);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Verify your email" })).toBeVisible();
+  await page.goto(await link(owner, /http\S+verify-email\S+/));
+  await expect(page.getByText("Your email address is verified")).toBeVisible();
+  await signIn(page, owner);
+  await page.getByLabel("Name").fill("Alpha");
+  await page.getByRole("button", { name: "Create organisation" }).click();
+  await page.getByLabel("Project name").fill("Example");
+  await page.getByLabel("Site address").fill("https://example.org/page");
+  await page.getByRole("button", { name: "Add project" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "without a page path" })).toBeVisible();
+  await expect(page.getByLabel("Project name")).toHaveValue("Example");
+  await page.getByLabel("Site address").fill("example.org");
+  await page.getByRole("button", { name: "Add project" }).click();
+  await expect(page.getByRole("heading", { name: "Sources" })).toBeVisible();
+  project = new URL(page.url()).pathname.replace("/sources", "");
+});
+
+test("an import shows two declines and two unmatched pages from saved rows", async () => {
+  await page.goto(project);
+  await expect(page.getByText("Add page data to start")).toBeVisible();
+  await page.getByRole("link", { name: "Add a source" }).click();
+  await upload(page, readFileSync(join(demo, "periods.json")), readFileSync(join(demo, "pages.csv")));
+  await expect(page.getByText("In use")).toBeVisible();
+  await page.getByRole("link", { name: "Weekly review" }).click();
+  await expect(page.getByRole("heading", { name: "2 pages lost clicks" })).toBeVisible();
+  await expect(page.getByText("30 fewer clicks")).toBeVisible();
+  await expect(page.getByText("Missing overall comparison")).toHaveCount(2);
+  await shot(page, "weekly-review");
+  await page.getByRole("link", { name: "/guide" }).click();
+  await expect(page.getByText("CTR 10.0%, source row 2")).toBeVisible();
+  await expect(page.getByText("CTR -3.0 points")).toBeVisible();
+  await expect(page.getByRole("cell", { name: /\+5 clicks/ })).toBeVisible();
+});
+
+test("a review is held, then approved, published and followed up", async () => {
+  await page.goto(`${project}/content`);
+  const form = page.locator("form", { has: page.getByRole("button", { name: "Save snapshot" }) });
+  await form.getByLabel("Page address").fill("https://example.org/guide");
+  await form.getByLabel("Saved on").fill("2026-11-29");
+  await form.getByLabel("Format").selectOption("text/plain");
+  await form.getByLabel("Or paste the content").fill(readFileSync(join(demo, "snapshot.txt"), "utf8"));
+  await form.getByRole("button", { name: "Save snapshot" }).click();
+  await expect(page.getByText("Nothing to fix found")).toBeVisible();
+
+  await page.goto(project);
+  await page.getByRole("link", { name: "/guide" }).click();
+  await page.getByLabel("Another possible explanation").fill("The mix of searches may have changed.");
+  await page.getByLabel("Reason").fill("Confirm the session duration with the plan owner.");
+  await page.getByRole("button", { name: "Save decision" }).click();
+  await expect(page.getByRole("heading", { name: "Version 1: Hold" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Version 1: Hold" })).toBeVisible();
+
+  await page.getByLabel("Does the saved page answer it?").selectOption("partial");
+  await page.getByLabel("Snapshot used").selectOption({ index: 1 });
+  await page.getByLabel("Exact passage").fill("Each session takes 30 minutes.");
+  await page.getByLabel("Decision").selectOption("approve_edit");
+  await page.getByLabel("Reason").fill("The owner confirmed the duration.");
+  await page.locator("summary", { hasText: "Edit and how to judge it" }).click();
+  await page.getByLabel("Proposed edit").fill("State how long each session takes.");
+  await page.getByLabel("Main measure").selectOption("clicks");
+  await page.getByLabel("Guardrail").fill("Key events do not fall.");
+  await page.getByLabel("Follow up on").fill("2027-01-10");
+  await page.getByRole("button", { name: "Save decision" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "not found word for word" })).toBeVisible();
+  await page.getByLabel("Exact passage").fill("The plan allows three sessions each week.");
+  await page.getByRole("button", { name: "Save decision" }).click();
+  await expect(page.getByRole("heading", { name: "Version 2: Approve edit" })).toBeVisible();
+  await page.getByLabel("Went live at").fill("2026-12-01T15:30");
+  await page.getByLabel("Published version").fill("cms-41");
+  await page.getByRole("button", { name: "Record publication" }).click();
+  await expect(page.getByText("1 Dec 2026, 10:00 UTC")).toBeVisible();
+  await page.getByLabel("What limits this conclusion?").fill("Too few days have passed.");
+  await page.getByRole("button", { name: "Record result" }).click();
+  await expect(page.getByRole("heading", { name: "Result: Insufficient evidence" })).toBeVisible();
+  await shot(page, "page-review");
+});
+
+test("suggestions and a saved report keep their numbers", async () => {
+  await page.goto(project);
+  await page.getByRole("button", { name: "Find suggestions" }).click();
+  await expect(page.getByText("People see this page but click less")).toBeVisible();
+  await page.goto(`${project}/reports`);
+  await page.getByLabel("Title").fill("Week 48");
+  await page.getByRole("button", { name: "Create report" }).click();
+  await expect(page.getByRole("heading", { name: "Week 48" })).toBeVisible();
+  await expect(page.getByText("2 of 5 pages lost clicks")).toBeVisible();
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download CSV" }).click()]);
+  expect(readFileSync(await file.path(), "utf8")).toContain("https://example.org/guide,100,1000,70,1000,20,150,25,200,30,Review decline");
+  await shot(page, "report");
+});
+
+test("Google connects read-only, syncs, and disconnects", async () => {
+  await page.goto(`${project}/sources`);
+  await page.getByRole("button", { name: "Connect Search Console" }).click();
+  await page.getByLabel("Property for this site").selectOption("sc-domain:example.org");
+  await page.getByRole("button", { name: "Use this property" }).click();
+  await page.getByRole("button", { name: "Sync now" }).click();
+  await expect(page.getByRole("cell", { name: /Search Console sync/ })).toBeVisible();
+  await shot(page, "sources");
+  await page.goto(project);
+  await expect(page.getByRole("img", { name: /Daily clicks/ })).toBeVisible();
+  await shot(page, "weekly-review-synced");
+  await page.goto(`${project}/sources`);
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByText("Disconnected", { exact: true })).toBeVisible();
+});
+
+test("an outage in one AI provider is never shown as a change", async () => {
+  await page.goto(`${project}/visibility`);
+  const add = async (name: string, whose: string, site: string) => {
+    if (!(await page.getByLabel("Brand name").isVisible())) await page.locator("summary", { hasText: "Add a brand" }).click();
+    await page.getByLabel("Brand name").fill(name); await page.getByLabel("Whose brand is it?").selectOption(whose); await page.getByLabel("Its websites").fill(site);
+    await page.getByRole("button", { name: "Add brand" }).click();
+    await expect(page.getByRole("heading", { name })).toBeVisible();
+  };
+  await add("Example Run", "own", "example.org");
+  await add("Acme Run", "competitor", "acme.test");
+  await page.getByLabel("Prompt", { exact: true }).fill("What is a good first 5K plan?");
+  await page.getByRole("button", { name: "Add prompt" }).click();
+  for (const set of ["baseline", "outage"]) {
+    await page.goto(`${project}/visibility`);
+    if (!(await page.getByRole("button", { name: "Start run" }).isVisible())) await page.locator("summary", { hasText: "Start a run" }).click();
+    await page.getByLabel("Synthetic answers to use").selectOption(set);
+    await page.getByRole("button", { name: "Start run" }).click();
+    await expect(page.getByRole("heading", { name: set === "baseline" ? "4 of 4 answers can be counted" : "3 of 4 answers can be counted" })).toBeVisible();
+  }
+  await expect(page.getByText("so a combined trend would mislead")).toHaveCount(2);
+  await shot(page, "ai-run");
+});
+
+test("an invited viewer reads but cannot change, and loses access at once", async ({ browser }) => {
+  const org = project.split("/p/")[0] ?? "";
+  await page.goto(`${org}/settings`);
+  await page.getByLabel("Email address").fill(guest);
+  await page.locator("form", { has: page.getByRole("button", { name: "Send invitation" }) }).getByLabel("Role").selectOption("viewer");
+  await page.getByRole("button", { name: "Send invitation" }).click();
+  await expect(page.getByText(`Invitation sent to ${guest}`)).toBeVisible();
+  const invitation = await link(guest, /http\S+\/invite\/\S+/);
+  const other = await fresh(browser);
+  await register(other, guest, `?next=${encodeURIComponent(new URL(invitation).pathname)}`);
+  await other.goto(await link(guest, /http\S+verify-email\S+/));
+  await signIn(other, guest);
+  await other.getByRole("button", { name: "Accept invitation" }).click();
+  await expect(other.getByRole("heading", { name: "Alpha" })).toBeVisible();
+  await other.goto(`${project}/sources`);
+  await expect(other.getByRole("heading", { name: "Sources" })).toBeVisible();
+  await expect(other.getByRole("button", { name: /Upload|Connect|Sync/ })).toHaveCount(0);
+  expect((await other.request.get(`${project}/settings/export`)).status()).toBe(403);
+
+  await page.reload();
+  const row = page.getByRole("row", { name: new RegExp(guest) }).first();
+  await row.getByRole("combobox").selectOption("removed");
+  await row.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("row", { name: new RegExp(`^${guest} Viewer`) })).toHaveCount(0);
+  expect((await other.goto(project))?.status()).toBe(404);
+  await other.goBack();
+  await expect(other.getByText("2 pages lost clicks")).toHaveCount(0);
+
+  await other.goto("/");
+  await other.getByLabel("Name").fill("Beta");
+  await other.getByRole("button", { name: "Create organisation" }).click();
+  await expect(other.getByRole("heading", { name: "Beta" })).toBeVisible();
+  const report = (await page.goto(`${project}/reports`), await page.getByRole("link", { name: "Week 48" }).getAttribute("href"));
+  expect((await other.request.get(`${report}/download`)).status()).toBe(404);
+  await other.context().close();
+});
+
+test("pages work on a phone and with a keyboard", async () => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  for (const path of ["", "/sources", "/content", "/visibility", "/reports", "/settings"]) {
+    await page.goto(project + path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await noSideScroll(page);
+  }
+  await page.goto(project);
+  await shot(page, "phone-weekly-review");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to the content" })).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 800 });
+});
+
+test("a password reset ends other sessions, and the old link stops working", async ({ browser }) => {
+  const other = await fresh(browser);
+  await other.goto("/forgot-password");
+  await other.getByLabel("Email address").fill(owner);
+  await other.getByRole("button", { name: "Send reset link" }).click();
+  await expect(other.getByText("a reset link is on its way")).toBeVisible();
+  const reset = await link(owner, /http\S+reset-password\S+/);
+  await other.goto(reset);
+  await other.getByLabel("Password").fill(`new-${password}`);
+  await other.getByRole("button", { name: "Save new password" }).click();
+  await expect(other.getByText("Your new password is saved")).toBeVisible();
+  await page.goto(project);
+  await expect(page).toHaveURL(/sign-in/);
+  await other.goto(reset);
+  await expect(other.getByText(/not valid|expired/)).toBeVisible();
+  await other.goto(`/sign-in?next=${encodeURIComponent("//evil.example")}`);
+  await signIn(other, owner, `new-${password}`);
+  expect(new URL(other.url()).host).toBe("localhost:3100");
+  await other.goto(`${project}/settings`);
+  await other.getByLabel(/to confirm/).fill("Example");
+  other.once("dialog", (d) => d.accept());
+  await other.getByRole("button", { name: "Delete project" }).click();
+  await expect(other.getByText("No projects yet")).toBeVisible();
+});

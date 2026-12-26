@@ -11,6 +11,8 @@ const schema = z.object({
   TOKEN_KEY: z.base64().refine((v) => Buffer.from(v, "base64").length === 32, "must be 32 bytes in base64"),
   TOKEN_KEY_REFERENCE: z.string().default("local"),
   MAIL_SINK_DIR: z.string().optional(),
+  /** The load balancer's subnets. Without them, a client could choose its own address for rate limits. */
+  TRUSTED_PROXIES: z.string().default("").transform((v) => v.split(",").map((x) => x.trim()).filter(Boolean)),
   FIXTURE_URL: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -22,6 +24,7 @@ const schema = z.object({
     need(env.APP_ENV !== "production", "Fixture mode is not allowed in production");
     need(env.FIXTURE_URL?.startsWith("http://127.0.0.1:"), "FIXTURE_URL must point to 127.0.0.1");
   }
+  if (env.APP_ENV !== "local") need(env.TRUSTED_PROXIES.length, "TRUSTED_PROXIES must list the load balancer subnets");
   if (env.APP_ENV !== "local") need(!env.MAIL_SINK_DIR && env.BETTER_AUTH_URL.startsWith("https://"), "The mail sink and plain HTTP are for local use only");
 });
 

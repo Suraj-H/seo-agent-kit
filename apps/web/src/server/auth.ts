@@ -10,7 +10,7 @@ import { AppError } from "./errors";
 import { sendMail } from "./mail";
 
 function create() {
-  const { APP_ENV, BETTER_AUTH_SECRET, BETTER_AUTH_URL } = env();
+  const { APP_ENV, BETTER_AUTH_SECRET, BETTER_AUTH_URL, TRUSTED_PROXIES } = env();
   const options = authOptions(sendMail);
   return betterAuth({
     ...options,
@@ -18,7 +18,7 @@ function create() {
     secret: BETTER_AUTH_SECRET,
     baseURL: BETTER_AUTH_URL,
     trustedOrigins: [new URL(BETTER_AUTH_URL).origin],
-    advanced: { useSecureCookies: APP_ENV !== "local", ipAddress: { ipAddressHeaders: ["x-forwarded-for"] } },
+    advanced: { useSecureCookies: APP_ENV !== "local", ipAddress: { ipAddressHeaders: ["x-forwarded-for"], ...(TRUSTED_PROXIES.length ? { trustedProxies: TRUSTED_PROXIES } : {}) } },
     logger: { level: "error" },
   });
 }
